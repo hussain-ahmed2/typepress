@@ -141,6 +141,8 @@ function build_content_security_policy(is_production: boolean): string {
 
   const style_src: string[] = ["'self'", "'unsafe-inline'"];
   push_unique_sources(style_src, csp_env.style_origins);
+  // Puck editor loads Inter stylesheet from its CDN.
+  push_unique_sources(style_src, ['https://cdn.puck.run']);
 
   const connect_src: string[] = ["'self'"];
   push_unique_sources(connect_src, csp_env.connect_origins);
@@ -179,6 +181,8 @@ function build_content_security_policy(is_production: boolean): string {
 
   const font_src: string[] = ["'self'", 'data:'];
   push_unique_sources(font_src, csp_env.font_origins);
+  // Puck editor fonts may be served from its CDN.
+  push_unique_sources(font_src, ['https://cdn.puck.run']);
 
   const directives: string[] = [
     "default-src 'self'",
