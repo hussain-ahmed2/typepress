@@ -7,6 +7,7 @@
  */
 import 'dotenv/config';
 import { z } from 'zod';
+import { normalize_origin, resolve_trusted_origins } from './infrastructure/origin_utils';
 
 export const env_schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -112,22 +113,13 @@ export const env_schema = z.object({
   }
 });
 
-/** Normalize a URL to its origin; returns null for invalid or wildcard values. */
-function normalize_origin(value: string): string | null {
-  if (value.trim() === '*') return null;
-  try {
-    return new URL(value).origin;
-  } catch {
-    return null;
-  }
-}
-
 /** Parse and normalize environment config. Exported for targeted security tests. */
 export function parse_config(env: NodeJS.ProcessEnv) {
   const parsed_config = env_schema.parse(env);
   return {
     ...parsed_config,
     SESSION_STORE: parsed_config.SESSION_STORE ?? (parsed_config.NODE_ENV === 'production' ? 'redis' : 'memory'),
+    trusted_origins: resolve_trusted_origins(parsed_config.ADMIN_URL, parsed_config.CSRF_TRUSTED_ORIGINS),
   };
 }
 

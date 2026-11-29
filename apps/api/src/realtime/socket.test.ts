@@ -7,6 +7,7 @@ import type { Capability } from '@typepress/shared-types';
 vi.mock('../config', () => ({
   config: {
     ADMIN_URL: 'http://localhost:4000',
+    trusted_origins: ['http://localhost:4000'],
     SESSION_COOKIE_NAME: 'typepress.sid',
     SESSION_SECRET: 'test-secret-test-secret-test-secret',
   },

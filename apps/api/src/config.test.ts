@@ -89,5 +89,23 @@ describe('parse_config security validation', () => {
     expect(config.NODE_ENV).toBe('production');
     expect(config.ADMIN_URL).toBe('https://admin.example.com');
     expect(config.SESSION_STORE).toBe('redis');
+    expect(config.trusted_origins).toEqual(['https://admin.example.com', 'https://ops.example.com']);
+  });
+
+  it('resolves trusted origins from ADMIN_URL and CSRF_TRUSTED_ORIGINS with normalization and dedupe', () => {
+    const config = parse_config(
+      base_env({
+        ADMIN_URL: 'http://localhost:6000/',
+        CSRF_TRUSTED_ORIGINS: 'http://localhost:6000, https://admin.example.com/,https://admin.example.com',
+      }),
+    );
+
+    expect(config.trusted_origins).toEqual(['http://localhost:6000', 'https://admin.example.com']);
+  });
+
+  it('includes ADMIN_URL as trusted origin when CSRF_TRUSTED_ORIGINS is unset', () => {
+    const config = parse_config(base_env({ ADMIN_URL: 'https://admin.example.com/path' }));
+
+    expect(config.trusted_origins).toEqual(['https://admin.example.com']);
   });
 });

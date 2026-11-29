@@ -22,6 +22,7 @@
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { normalize_origin, resolve_trusted_origins } from '../origin_utils';
 
 const CSRF_HEADER = 'x-csrf-token';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -48,34 +49,9 @@ function get_header_token(request: FastifyRequest): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function normalize_origin(value: string): string | null {
-  try {
-    const url = new URL(value);
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
-
 function get_trusted_origins(): Set<string> {
-  const origins = new Set<string>();
-  const admin_url = process.env.ADMIN_URL;
-  if (admin_url) {
-    const normalized = normalize_origin(admin_url);
-    if (normalized) origins.add(normalized);
-  }
-
-  const extra = process.env.CSRF_TRUSTED_ORIGINS;
-  if (extra) {
-    for (const entry of extra.split(',')) {
-      const trimmed = entry.trim();
-      if (!trimmed) continue;
-      const normalized = normalize_origin(trimmed);
-      if (normalized) origins.add(normalized);
-    }
-  }
-
-  return origins;
+  // Read process.env at request time so tests/runtime overrides stay consistent.
+  return new Set(resolve_trusted_origins(process.env.ADMIN_URL, process.env.CSRF_TRUSTED_ORIGINS));
 }
 
 function get_request_origin(request: FastifyRequest): string | null | undefined {

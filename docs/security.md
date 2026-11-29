@@ -87,6 +87,25 @@ Headers included:
 - Strict-Transport-Security (HSTS)
 - Referrer-Policy
 
+### 5a. Next.js CSP AllowLists (Admin/Renderer)
+
+Admin and renderer apps set Content-Security-Policy in `next.config.ts` with env-driven origin allowlists. Production avoids broad `https:`/`http:`/`ws:` scheme sources where possible.
+
+| Env var | CSP directive(s) | Notes |
+|---|---|---|
+| `CSP_CONNECT_ORIGINS` | `connect-src` | Extra API/websocket/telemetry origins |
+| `CSP_MEDIA_ORIGINS` | `img-src`, `media-src` | CDN/object-storage media origins |
+| `CSP_SCRIPT_ORIGINS` | `script-src` | Trusted script CDN origins |
+| `CSP_STYLE_ORIGINS` | `style-src` | Trusted style CDN origins |
+| `CSP_FONT_ORIGINS` | `font-src` | Trusted font CDN origins |
+| `CSP_FRAME_ORIGINS` | `frame-src` (renderer) | Embed providers; admin keeps `frame-src 'none'` |
+
+Defaults/ergonomics:
+- `NEXT_PUBLIC_API_URL` origin is auto-included for connect/img/media; its ws(s) equivalent is added to connect-src.
+- `STORAGE_PUBLIC_URL` origin is auto-included for img/media when absolute.
+- Development allows loopback origins (`localhost`, `127.0.0.1`, any port) for local API/media/embeds and includes `'unsafe-eval'` for Next.js dev tooling.
+- `script-src` keeps `'unsafe-inline'` and `style-src` keeps `'unsafe-inline'` for Next.js/Tailwind/shadcn compatibility; nonce-based strict CSP would require middleware nonce plumbing.
+
 ### 6. Input Validation
 
 All inputs validated with Zod schemas:
@@ -107,7 +126,7 @@ if (!result.success) {
 
 ```typescript
 await app.register(cors, {
-  origin: config.ADMIN_URL, // Only admin origin
+  origin: config.trusted_origins, // ADMIN_URL + CSRF_TRUSTED_ORIGINS, normalized/deduped
   credentials: true,
 });
 ```
@@ -153,8 +172,9 @@ POSTGRES_PASSWORD=$(openssl rand -hex 16)
 # Enable HTTPS
 COOKIE_SECURE=true
 
-# Restrict CORS
+# Restrict CORS/CSRF trusted origins (never use *)
 ADMIN_URL=https://admin.yourdomain.com
+# CSRF_TRUSTED_ORIGINS=https://admin.yourdomain.com,https://ops.yourdomain.com
 ```
 
 ### Docker Security

@@ -415,7 +415,7 @@ export function create_socket_auth_middleware(app: FastifyInstance) {
 export function create_socket_server(http_server: Server, app: FastifyInstance): SocketIOServer {
   const io = new SocketIOServer(http_server, {
     cors: {
-      origin: config.ADMIN_URL,
+      origin: config.trusted_origins,
       methods: ['GET', 'POST'],
       credentials: true,
     },

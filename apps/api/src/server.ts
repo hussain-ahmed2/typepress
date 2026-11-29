@@ -57,12 +57,16 @@ const SENSITIVE_LOG_PATHS = [
   'reply.headers["set-cookie"]',
 ];
 
-/** Resolve allowed CORS origins from validated config. Never allow wildcard in production. */
-function get_cors_origin(): string {
-  if (config.ADMIN_URL.trim() === '*') {
-    throw new Error('ADMIN_URL cannot be "*" for CORS');
+/** Resolve allowed CORS origins from validated config. Never allow wildcard origins. */
+function get_cors_origins(): string[] {
+  const origins = config.trusted_origins;
+  if (origins.length === 0) {
+    throw new Error('No trusted CORS origins configured');
   }
-  return config.ADMIN_URL;
+  if (origins.includes('*')) {
+    throw new Error('Wildcard CORS origin is not allowed');
+  }
+  return origins;
 }
 
 export async function create_server() {
@@ -80,7 +84,7 @@ export async function create_server() {
 
   // --- Infrastructure ---
   await app.register(cors, {
-    origin: get_cors_origin(),
+    origin: get_cors_origins(),
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   });

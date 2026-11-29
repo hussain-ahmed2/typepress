@@ -165,14 +165,20 @@
 - **Auth throttling/distributed readiness**: added `AuthThrottleStore` abstraction with memory + Redis implementations for login lockout/token-send cooldown; wired into auth service/routes/server; `@fastify/rate-limit` uses Redis client when available; targeted tests added.
 - **Verification**: build/test/lint green.
 
+### 2026-11-29 — CORS alignment, CSP tightening, dependency audit (parallel agents)
+- **CORS/trusted origins**: API CORS now uses normalized/deduped trusted origins (`ADMIN_URL + CSRF_TRUSTED_ORIGINS`) via shared origin util; CSRF and Socket.IO CORS aligned; targeted tests added.
+- **Next CSP allowlists**: env-driven CSP origins for admin/renderer (`CSP_CONNECT_ORIGINS`, `CSP_MEDIA_ORIGINS`, `CSP_SCRIPT_ORIGINS`, `CSP_STYLE_ORIGINS`, `CSP_FONT_ORIGINS`, `CSP_FRAME_ORIGINS`), dev loopback allowances, docs/env example updated.
+- **Dependency audit**: safe bumps/overrides reduced audit to **0 high / 2 critical / 27 moderate / 5 low** (remaining criticals: `tinypool` via `vitest@3.2.7`, needs dedicated Vitest major migration). Lockfile refreshed; Prisma packages removed from lockfile (drizzle optional peer metadata strings remain).
+- **Verification**: build/test/lint green.
+
 ## Verification Log
 - `pnpm build` ✅ (33/33 tasks successful)
-- `pnpm test:run` ✅ (33 passed / 2 skipped, 280 passed / 21 skipped; env-gated e2e)
+- `pnpm test:run` ✅ (35 passed / 2 skipped, 291 passed / 21 skipped; env-gated e2e)
 - `pnpm lint` ✅ (13/13 tasks successful)
 
 ## Remaining Next Steps
-1. **DB operations**: apply Drizzle migrations in real DB env; add CI migration strategy; prune stale Prisma lockfile metadata on dependency refresh.
-2. **OWASP follow-ups**: tighten CSP allowlists with env-driven origins, multi-origin CORS/trusted-origin alignment, GraphQL parser token cap/cost-model refinement, socket capability revalidation for long-lived sessions, dependency audit/updates.
-3. **Auth/product hardening**: fully non-enumerating registration flow if product allows; admin controls/audit for lockouts; integration tests with real Redis.
+1. **DB operations**: apply Drizzle migrations in real DB env; add CI migration strategy; keep lockfile clean on dependency refresh.
+2. **OWASP follow-ups**: GraphQL parser token cap/cost-model refinement, socket capability revalidation for long-lived sessions, CSP nonce migration for stronger XSS defense, dependency upgrades for remaining `tinypool`/vitest criticals.
+3. **Auth/product hardening**: fully non-enumerating registration flow if product allows; admin controls/audit for lockouts; real Redis integration tests.
 4. **P1 product gaps**: plugin hot reload/unload polish, custom content types/fields, workflows/i18n/webhooks, SEO/ISR revalidation hooks, block editor/content integration polish.
 5. **Quality/ship**: integration/E2E coverage for auth/content/plugin/media/security flows, Dockerfiles/observability, CI quality gates, production config/docs hardening.
