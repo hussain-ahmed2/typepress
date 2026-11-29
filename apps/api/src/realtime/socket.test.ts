@@ -48,8 +48,10 @@ import {
   parse_join_editing_payload,
   parse_cursor_move_payload,
   parse_content_change_payload,
+  revalidate_socket_capabilities,
   SocketConnectionRateLimiter,
   SocketRateLimiter,
+  CAPABILITY_REVALIDATION_TTL_MS,
   SOCKET_CONNECT_RATE_LIMIT,
   SOCKET_RATE_LIMITS,
   MAX_CONTENT_ID_LENGTH,
@@ -337,5 +339,69 @@ describe('SocketConnectionRateLimiter', () => {
     expect(MAX_SOCKET_BUFFER_BYTES).toBeGreaterThanOrEqual(64 * 1024);
     expect(SOCKET_CONNECT_RATE_LIMIT.max_events).toBeGreaterThan(0);
     expect(SOCKET_CONNECT_RATE_LIMIT.window_ms).toBeGreaterThan(0);
+  });
+});
+
+describe('revalidate_socket_capabilities', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('returns cached capabilities when TTL is fresh and not forced', async () => {
+    const socket = create_mock_socket();
+    socket.data.user_id = 'user-1';
+    socket.data.capabilities = ['content:edit:any'];
+    socket.data.capabilities_verified_at = 10_000;
+
+    const caps = await revalidate_socket_capabilities(socket, false, 10_000 + 1_000);
+
+    expect(caps).toEqual(['content:edit:any']);
+    expect(mock_db.select).not.toHaveBeenCalled();
+  });
+
+  it('refreshes capabilities from DB when forced', async () => {
+    mock_db.select.mockReturnValueOnce(
+      make_select_chain([{ id: 'user-1', name: 'Alice', capabilities: ['content:edit:own'] }]),
+    );
+    const socket = create_mock_socket();
+    socket.data.user_id = 'user-1';
+    socket.data.capabilities = ['content:edit:any'];
+    socket.data.capabilities_verified_at = 10_000;
+
+    const caps = await revalidate_socket_capabilities(socket, true, 10_500);
+
+    expect(caps).toEqual(['content:edit:own']);
+    expect(socket.data.capabilities).toEqual(['content:edit:own']);
+    expect(socket.data.capabilities_verified_at).toBe(10_500);
+    expect(mock_db.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes capabilities when TTL has expired', async () => {
+    mock_db.select.mockReturnValueOnce(
+      make_select_chain([{ id: 'user-1', name: 'Alice', capabilities: ['content:edit:any'] }]),
+    );
+    const socket = create_mock_socket();
+    socket.data.user_id = 'user-1';
+    socket.data.capabilities = ['media:upload'];
+    socket.data.capabilities_verified_at = 1_000;
+
+    const caps = await revalidate_socket_capabilities(socket, false, 1_000 + CAPABILITY_REVALIDATION_TTL_MS + 1);
+
+    expect(caps).toEqual(['content:edit:any']);
+    expect(mock_db.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null and clears capabilities when user no longer exists', async () => {
+    mock_db.select.mockReturnValueOnce(make_select_chain([]));
+    const socket = create_mock_socket();
+    socket.data.user_id = 'user-1';
+    socket.data.capabilities = ['content:edit:any'];
+    socket.data.capabilities_verified_at = 0;
+
+    const caps = await revalidate_socket_capabilities(socket, true, 5_000);
+
+    expect(caps).toBeNull();
+    expect(socket.data.capabilities).toEqual([]);
+    expect(socket.data.capabilities_verified_at).toBe(5_000);
   });
 });

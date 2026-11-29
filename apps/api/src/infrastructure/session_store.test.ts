@@ -29,7 +29,9 @@ const redis_instance: RedisMockInstance = {
 };
 
 vi.mock('ioredis', () => ({
-  default: vi.fn(() => redis_instance),
+  default: vi.fn(function mock_redis() {
+    return redis_instance;
+  }),
 }));
 
 import RedisClient from 'ioredis';

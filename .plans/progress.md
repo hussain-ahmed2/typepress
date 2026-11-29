@@ -171,14 +171,20 @@
 - **Dependency audit**: safe bumps/overrides reduced audit to **0 high / 2 critical / 27 moderate / 5 low** (remaining criticals: `tinypool` via `vitest@3.2.7`, needs dedicated Vitest major migration). Lockfile refreshed; Prisma packages removed from lockfile (drizzle optional peer metadata strings remain).
 - **Verification**: build/test/lint green.
 
+### 2026-11-29 — Vitest 5, GraphQL/socket follow-ups, CI/ops docs (parallel agents)
+- **Vitest 5 migration**: upgraded `vitest`/`@vitest/coverage-v8` to v5, fixed constructor-mock compat in session store test, set Node engine `>=22.12.0`; tinypool critical advisory removed from lockfile.
+- **GraphQL/socket follow-ups**: pre-parse query safeguards (char/token/operation limits, no batched ops), socket capability revalidation TTL with forced refresh on sensitive events; targeted tests added.
+- **CI/ops docs**: added GitHub Actions CI workflow (pnpm/Node 24, frozen lockfile, lint/build/test, Drizzle migration drift check), added operations docs and updated deployment/security/getting-started docs.
+- **Fixes**: dev CSP loopback ports (`localhost:*`) for admin/renderer, seed default dev admin password hash (`admin@typepress.dev` / `Typepress123!`), lint fix in graphql limits regex.
+
 ## Verification Log
 - `pnpm build` ✅ (33/33 tasks successful)
-- `pnpm test:run` ✅ (35 passed / 2 skipped, 291 passed / 21 skipped; env-gated e2e)
+- `pnpm test:run` ✅ (35 passed / 2 skipped, 301 passed / 21 skipped; env-gated e2e)
 - `pnpm lint` ✅ (13/13 tasks successful)
 
 ## Remaining Next Steps
-1. **DB operations**: apply Drizzle migrations in real DB env; add CI migration strategy; keep lockfile clean on dependency refresh.
-2. **OWASP follow-ups**: GraphQL parser token cap/cost-model refinement, socket capability revalidation for long-lived sessions, CSP nonce migration for stronger XSS defense, dependency upgrades for remaining `tinypool`/vitest criticals.
+1. **DB operations**: apply Drizzle migrations in real DB env; validate CI drift-check against team workflow; keep lockfile clean on dependency refresh.
+2. **OWASP follow-ups**: CSP nonce migration for stronger XSS defense, further GraphQL cost-model refinement, socket revalidation strategy for very long-lived sessions, dependency audit follow-ups.
 3. **Auth/product hardening**: fully non-enumerating registration flow if product allows; admin controls/audit for lockouts; real Redis integration tests.
 4. **P1 product gaps**: plugin hot reload/unload polish, custom content types/fields, workflows/i18n/webhooks, SEO/ISR revalidation hooks, block editor/content integration polish.
-5. **Quality/ship**: integration/E2E coverage for auth/content/plugin/media/security flows, Dockerfiles/observability, CI quality gates, production config/docs hardening.
+5. **Quality/ship**: integration/E2E coverage for auth/content/plugin/media/security flows, Dockerfiles/observability, production config/docs hardening.

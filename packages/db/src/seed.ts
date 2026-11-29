@@ -19,7 +19,8 @@ async function seed(): Promise<void> {
       id: randomUUID(),
       email,
       name: 'Admin',
-      password_hash: '$2b$10$placeholder_hash_replace_me',
+      // Dev-only default password: Typepress123! (argon2id)
+      password_hash: '$argon2id$v=19$m=19456,t=2,p=1$w12584B6VqmP6pUc/jinmA$2p46hQtFP6W8xaeplTljWZ/14Fj6lmmXoxvm2Zcgpew',
       role: 'ADMIN',
       capabilities: ['content:create', 'content:edit:any', 'content:publish', 'media:upload', 'media:delete', 'users:manage', 'plugins:install', 'settings:manage'],
       email_verified: true,

@@ -1,212 +1,124 @@
 # Security Guide
 
-## Overview
+This document summarizes Typepress security controls and deployment expectations. For operational procedures (env, migrations, health checks, logs), see [Operations](./operations.md).
 
-Typepress implements multiple security layers to protect against common web vulnerabilities.
+## Security Principles
 
-## Security Features
+- **Deny by default:** every protected endpoint requires explicit authentication/authorization.
+- **Validate at boundaries:** all external input is validated (Zod at API boundaries).
+- **Least privilege:** capabilities/roles limit access to sensitive operations.
+- **Defense in depth:** secure defaults, rate limiting, secure headers, redacted logs, and CI quality gates.
 
-### 1. Password Security
+## Authentication and Passwords
 
-**bcrypt Hashing**
-- Cost factor: 12 (recommended minimum)
-- Automatic salt generation
-- Constant-time comparison
+### Password Hashing
 
-**Password Requirements**
-- Minimum 8 characters
-- At least 1 uppercase letter
-- At least 1 lowercase letter
-- At least 1 number
+- **Primary algorithm:** Argon2id via `@node-rs/argon2`.
+- **Legacy compatibility:** legacy bcrypt hashes can be verified and rehashed on successful login (transparent migration path).
+- **No plaintext password storage.**
 
-```typescript
-// Password validation in auth service
-const result = service.validate_password_strength(password);
-if (!result.valid) {
-  return { success: false, error: result.error };
-}
-```
+### Password Policy
 
-### 2. Session Security
+The auth service enforces defense-in-depth password checks, including:
 
-**Secure Cookies**
-```typescript
-await app.register(session, {
-  secret: config.SESSION_SECRET,
-  cookie: {
-    secure: true,      // HTTPS only in production
-    httpOnly: true,    // No JavaScript access
-    sameSite: 'lax',   // CSRF protection
-    maxAge: 24 * 60 * 60 * 1000, // 24 hours
-  },
-});
-```
+- Minimum length: 12 characters
+- Maximum length: 128 characters
+- At least one uppercase, one lowercase, and one number
+- No whitespace
 
-**Session Regeneration**
-- Session ID regenerated on login (prevents session fixation)
-- Session destroyed on logout
+Always enforce strong password policies at API validation and service layers.
 
-### 3. Rate Limiting
+### Auth Abuse Protection
 
-```typescript
-// Global: 100 requests/minute
-// Auth: 5 attempts/minute
-// Search: 30 requests/minute
-await app.register(rateLimit, {
-  max: 100,
-  timeWindow: '1 minute',
-});
-```
+- **Global rate limit:** default 100 requests/minute (configurable via `RATE_LIMIT_GLOBAL`).
+- **Auth route default:** 10 requests/minute for `/api/auth/*` unless a route sets an explicit limit (configurable via `RATE_LIMIT_AUTH`).
+- **Store:** Redis-backed rate limiting when Redis is configured; in-memory fallback otherwise.
+- **Account protections:** lockout/cooldown and generic auth errors to reduce brute-force and enumeration risk.
 
-### 4. Account Lockout
+## Sessions and CSRF/CORS
 
-- 5 failed login attempts → account locked
-- 15-minute lockout duration
-- Automatic unlock after timeout
+- Configure `SESSION_SECRET` with a strong random value in production.
+- Use secure cookie settings in production (`HttpOnly`, `Secure`, appropriate `SameSite`).
+- Set `SESSION_STORE=redis` for multi-instance production deployments.
+- Keep CORS/CSRF trusted origins explicit:
+  - `ADMIN_URL` is always trusted.
+  - `CSRF_TRUSTED_ORIGINS` can add comma-separated extra origins.
+  - Do **not** use wildcard origins in production.
 
-```typescript
-// In auth service
-if (this.is_account_locked(email)) {
-  return { error: 'ACCOUNT_LOCKED', message: 'Try again in 15 minutes' };
-}
-```
+## Input Validation and Injection Prevention
 
-### 5. Security Headers (Helmet)
+- Validate body/query/params with Zod before processing.
+- Use Drizzle parameterized queries / `sql` tags; never concatenate untrusted SQL.
+- Prevent XSS by escaping/sanitizing untrusted content before rendering.
+- Validate file paths, filenames, URLs, and MIME types for uploads and file access.
+- Never pass untrusted input to shell commands.
 
-```typescript
-await app.register(helmet, {
-  contentSecurityPolicy: false, // Configure per-app
-  crossOriginEmbedderPolicy: false,
-});
-```
+## Security Headers and CSP
 
-Headers included:
-- X-Content-Type-Options: nosniff
-- X-Frame-Options: DENY
-- X-XSS-Protection: 1; mode=block
-- Strict-Transport-Security (HSTS)
-- Referrer-Policy
+The API uses Helmet for security headers. Next.js admin/renderer configure CSP with env-driven allowlists.
 
-### 5a. Next.js CSP AllowLists (Admin/Renderer)
+Relevant CSP env vars:
 
-Admin and renderer apps set Content-Security-Policy in `next.config.ts` with env-driven origin allowlists. Production avoids broad `https:`/`http:`/`ws:` scheme sources where possible.
+| Variable | Purpose |
+|---|---|
+| `CSP_CONNECT_ORIGINS` | Extra `connect-src` origins (API, websocket, telemetry) |
+| `CSP_MEDIA_ORIGINS` | Extra `img-src` / `media-src` origins |
+| `CSP_SCRIPT_ORIGINS` | Extra `script-src` origins |
+| `CSP_STYLE_ORIGINS` | Extra `style-src` origins |
+| `CSP_FONT_ORIGINS` | Extra `font-src` origins |
+| `CSP_FRAME_ORIGINS` | Extra `frame-src` origins for renderer embeds |
 
-| Env var | CSP directive(s) | Notes |
-|---|---|---|
-| `CSP_CONNECT_ORIGINS` | `connect-src` | Extra API/websocket/telemetry origins |
-| `CSP_MEDIA_ORIGINS` | `img-src`, `media-src` | CDN/object-storage media origins |
-| `CSP_SCRIPT_ORIGINS` | `script-src` | Trusted script CDN origins |
-| `CSP_STYLE_ORIGINS` | `style-src` | Trusted style CDN origins |
-| `CSP_FONT_ORIGINS` | `font-src` | Trusted font CDN origins |
-| `CSP_FRAME_ORIGINS` | `frame-src` (renderer) | Embed providers; admin keeps `frame-src 'none'` |
+Notes:
 
-Defaults/ergonomics:
-- `NEXT_PUBLIC_API_URL` origin is auto-included for connect/img/media; its ws(s) equivalent is added to connect-src.
+- `NEXT_PUBLIC_API_URL` origin is auto-included for connect/img/media where configured.
 - `STORAGE_PUBLIC_URL` origin is auto-included for img/media when absolute.
-- Development allows loopback origins (`localhost`, `127.0.0.1`, any port) for local API/media/embeds and includes `'unsafe-eval'` for Next.js dev tooling.
-- `script-src` keeps `'unsafe-inline'` and `style-src` keeps `'unsafe-inline'` for Next.js/Tailwind/shadcn compatibility; nonce-based strict CSP would require middleware nonce plumbing.
+- Production should avoid broad scheme sources; use explicit trusted origins.
 
-### 6. Input Validation
+## Logging and Secrets
 
-All inputs validated with Zod schemas:
+- Never commit `.env` files or credentials.
+- Do not log secrets, passwords, raw tokens, session IDs, or sensitive PII.
+- API logger redacts common sensitive keys (`password`, `secret`, `token`, `cookie`, `authorization`, API keys, etc.) as `[REDACTED]`.
+- Fastify logger redaction and centralized error handling reduce accidental leakage.
+- Return safe, generic errors to clients in production; keep detailed diagnostics server-side.
 
-```typescript
-const schema = z.object({
-  email: z.string().email(),
-  password: z.string().min(8),
-});
+## API and Platform Hardening
 
-const result = schema.safeParse(input);
-if (!result.success) {
-  return reply.status(400).send({ error: 'VALIDATION_ERROR' });
-}
-```
+- **Health endpoint:** `GET /health` for liveness checks; monitor it externally.
+- **Body limits / upload validation:** enforce request size limits and validate uploads.
+- **Dependency security:** keep dependencies updated; review high/critical advisories.
+- **Backups:** back up PostgreSQL regularly and test restore procedures.
+- **TLS:** terminate HTTPS at edge/reverse proxy; enable HSTS in production.
 
-### 7. CORS Configuration
+## CI Security/Quality Gates
 
-```typescript
-await app.register(cors, {
-  origin: config.trusted_origins, // ADMIN_URL + CSRF_TRUSTED_ORIGINS, normalized/deduped
-  credentials: true,
-});
-```
+GitHub Actions CI (`.github/workflows/ci.yml`) runs on push/PR:
+
+- Install with locked dependencies
+- Lint
+- Build
+- Tests (`pnpm test:run`)
+- DB migration drift check (`pnpm db:generate` + uncommitted diff guard)
+
+These gates catch regressions early; they do not replace security reviews, threat modeling, or dependency scanning.
 
 ## Security Checklist
 
-### Authentication
-- [x] Password hashing with bcrypt (cost 12)
-- [x] Session regeneration on login
-- [x] Account lockout after failed attempts
-- [x] Password complexity validation
-- [x] Secure cookie flags
+### Authentication & Authorization
+- [x] Argon2id password hashing with legacy bcrypt migration path
+- [x] Password complexity/length validation
+- [x] Rate limiting on global and auth routes
+- [x] Capability-based authorization checks
+- [x] Session/cookie hardening controls
 
-### Authorization
-- [x] Capability-based permissions
-- [x] Role-based access control
-- [x] Admin-only endpoints protected
+### Data & Input Safety
+- [x] Zod validation at API boundaries
+- [x] Parameterized database access via Drizzle
+- [x] Sensitive-field log redaction
+- [x] CORS/CSRF trusted-origin configuration
 
-### Input Validation
-- [x] Zod schemas on all inputs
-- [x] Request size limits
-- [x] SQL injection prevention (Drizzle parameterized queries)
-
-### Transport Security
-- [x] HTTPS in production
-- [x] HSTS headers
-- [x] CORS configured
-
-### Rate Limiting
-- [x] Global rate limit
-- [x] Auth-specific rate limit
-- [x] Search rate limit
-
-## Production Recommendations
-
-### Environment Variables
-
-```env
-# Use strong, unique secrets
-SESSION_SECRET=$(openssl rand -hex 32)
-POSTGRES_PASSWORD=$(openssl rand -hex 16)
-
-# Enable HTTPS
-COOKIE_SECURE=true
-
-# Restrict CORS/CSRF trusted origins (never use *)
-ADMIN_URL=https://admin.yourdomain.com
-# CSRF_TRUSTED_ORIGINS=https://admin.yourdomain.com,https://ops.yourdomain.com
-```
-
-### Docker Security
-
-```yaml
-services:
-  api:
-    environment:
-      NODE_ENV: production
-      COOKIE_SECURE: "true"
-    # Don't expose unnecessary ports
-    # Use read-only filesystem where possible
-```
-
-### Database Security
-
-```bash
-# Use strong passwords
-# Limit database user permissions
-# Enable SSL for connections
-# Regular backups
-```
-
-## Common Vulnerabilities Prevented
-
-| Vulnerability | Prevention |
-|---|---|
-| SQL Injection | Drizzle parameterized queries / `sql` tags |
-| XSS | Input validation, CSP headers |
-| CSRF | SameSite cookies, CORS |
-| Brute Force | Rate limiting, account lockout |
-| Session Fixation | Session regeneration on login |
-| Password Cracking | bcrypt with cost factor 12 |
-| Man-in-the-Middle | HTTPS, HSTS |
-| Clickjacking | X-Frame-Options: DENY |
+### Operations
+- [x] Health endpoint for monitoring
+- [x] CI quality gates including migration drift check
+- [ ] Centralized log/alert platform configured per deployment (environment-specific)
+- [ ] Dependency vulnerability scanning/policy enforced per org (environment-specific)

@@ -12,6 +12,7 @@ Welcome to Typepress — a TypeScript-native CMS designed to surpass WordPress.
 | [Plugin Development](./plugin-development.md) | Build your own plugins |
 | [Theme Development](./theme-development.md) | Create custom themes |
 | [Deployment](./deployment.md) | Production deployment guide |
+| [Operations](./operations.md) | Env/config, migrations, health checks, logs, CI gates |
 | [E-commerce](./ecommerce.md) | Online store setup |
 | [Security](./security.md) | Security best practices |
 

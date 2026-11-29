@@ -155,10 +155,10 @@ function build_content_security_policy(is_production: boolean): string {
   if (!is_production) {
     // Dev ergonomics: allow loopback hosts on any port for local API/ws.
     push_unique_sources(connect_src, [
-      'http://localhost',
-      'http://127.0.0.1',
-      'ws://localhost',
-      'ws://127.0.0.1',
+      'http://localhost:*',
+      'http://127.0.0.1:*',
+      'ws://localhost:*',
+      'ws://127.0.0.1:*',
     ]);
   }
 
@@ -167,7 +167,7 @@ function build_content_security_policy(is_production: boolean): string {
   push_unique_sources(img_src, api_origins);
   push_unique_sources(img_src, storage_origins);
   if (!is_production) {
-    push_unique_sources(img_src, ['http://localhost', 'http://127.0.0.1']);
+    push_unique_sources(img_src, ['http://localhost:*', 'http://127.0.0.1:*']);
   }
 
   const media_src: string[] = ["'self'", 'data:', 'blob:'];
@@ -175,7 +175,7 @@ function build_content_security_policy(is_production: boolean): string {
   push_unique_sources(media_src, api_origins);
   push_unique_sources(media_src, storage_origins);
   if (!is_production) {
-    push_unique_sources(media_src, ['http://localhost', 'http://127.0.0.1']);
+    push_unique_sources(media_src, ['http://localhost:*', 'http://127.0.0.1:*']);
   }
 
   const font_src: string[] = ["'self'", 'data:'];

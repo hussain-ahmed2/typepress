@@ -49,6 +49,31 @@ pnpm test:ci      # Verification gate: lint + build + test:run
 pnpm test:e2e     # Run localhost-dependent API e2e tests (requires running API on :8000)
 ```
 
+## Quality Gates
+
+GitHub Actions CI (`.github/workflows/ci.yml`) runs on pushes to main/master/develop and pull requests:
+
+- `pnpm install --frozen-lockfile`
+- `pnpm lint`
+- `pnpm build`
+- `pnpm test:run`
+- `pnpm db:generate` + migration drift check (fails on uncommitted schema/migration changes)
+
+Run the same core checks locally before pushing:
+
+```bash
+pnpm build
+pnpm test:run
+pnpm lint
+```
+
+## Documentation
+
+- [Docs index](./docs/README.md)
+- [Operations](./docs/operations.md) — env/config, migrations, health checks, logs, security notes
+- [Deployment](./docs/deployment.md)
+- [Security](./docs/security.md)
+
 ### E2E Tests
 
 `apps/api/src/__tests__/admin_e2e.test.ts` and `builder_e2e.test.ts` require a running API server.

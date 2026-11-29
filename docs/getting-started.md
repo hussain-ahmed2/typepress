@@ -31,6 +31,8 @@ pnpm docker:up
 This starts:
 - PostgreSQL 16 on port 5433
 - Redis 7 on port 6380
+- MinIO API on port 9000
+- MinIO Console on port 9001
 
 ### 4. Configure Environment
 
@@ -144,3 +146,4 @@ pnpm test:coverage    # Run with coverage
 - [Plugin Development](./plugin-development.md) — Build your first plugin
 - [Theme Development](./theme-development.md) — Create a custom theme
 - [Deployment](./deployment.md) — Deploy to production
+- [Operations](./operations.md) — Environment, migrations, health checks, logs, and security ops

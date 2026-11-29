@@ -52,6 +52,8 @@ interface AuthenticatedSocketData {
   user_id: string;
   user_name: string;
   capabilities?: Capability[];
+  /** Timestamp (ms) when capabilities were last fetched from DB for revalidation. */
+  capabilities_verified_at?: number;
   presence?: EditorPresence;
   room?: string;
   content_id?: string;
@@ -86,6 +88,12 @@ export const SOCKET_RATE_LIMITS: Record<SocketEventName, RateLimitConfig> = {
 
 /** Max Socket.IO transport buffer size to cap inbound frame abuse. */
 export const MAX_SOCKET_BUFFER_BYTES = 128 * 1024;
+
+/**
+ * Capability revalidation TTL for long-lived socket sessions.
+ * Sensitive events force revalidation; non-sensitive events may use cached caps within this TTL.
+ */
+export const CAPABILITY_REVALIDATION_TTL_MS = 5 * 60 * 1000;
 
 /** Connection throttling: max connect attempts per IP within window. */
 export const SOCKET_CONNECT_RATE_LIMIT: RateLimitConfig = {
@@ -201,6 +209,41 @@ async function get_authenticated_user(user_id: string): Promise<{ id: string; na
     name: user.name ?? '',
     capabilities: user.capabilities as Capability[],
   };
+}
+
+/**
+ * Revalidate socket capabilities from DB for long-lived sessions.
+ * Sensitive events should force revalidation; other paths can use TTL cache.
+ * Returns null when the authenticated user no longer exists.
+ */
+export async function revalidate_socket_capabilities(
+  socket: Socket,
+  force = false,
+  now: number = Date.now(),
+): Promise<Capability[] | null> {
+  const data = get_socket_data(socket);
+  const verified_at = data.capabilities_verified_at;
+  const has_fresh_cache =
+    !force &&
+    typeof verified_at === 'number' &&
+    now - verified_at < CAPABILITY_REVALIDATION_TTL_MS &&
+    Array.isArray(data.capabilities);
+
+  if (has_fresh_cache) {
+    return data.capabilities ?? [];
+  }
+
+  const user = await get_authenticated_user(data.user_id);
+  if (!user) {
+    data.capabilities = [];
+    data.capabilities_verified_at = now;
+    return null;
+  }
+
+  data.capabilities = user.capabilities;
+  data.user_name = user.name;
+  data.capabilities_verified_at = now;
+  return user.capabilities;
 }
 
 /** Narrow unknown payloads to plain object records. */
@@ -399,6 +442,7 @@ export function create_socket_auth_middleware(app: FastifyInstance) {
       data.user_id = user.id;
       data.user_name = user.name;
       data.capabilities = user.capabilities;
+      data.capabilities_verified_at = Date.now();
 
       next();
     } catch (error) {
@@ -459,8 +503,15 @@ export function create_socket_server(http_server: Server, app: FastifyInstance):
         }
 
         const { content_id } = parsed;
-        const capabilities = data.capabilities ?? [];
-        const allowed = await can_edit_content(data.user_id, capabilities, content_id);
+        // Force capability revalidation on sensitive join to prevent stale long-lived privileged sessions.
+        const fresh_capabilities = await revalidate_socket_capabilities(socket, true);
+        if (fresh_capabilities === null) {
+          socket.emit('error:auth', { code: 'UNAUTHORIZED', message: 'Session no longer valid' });
+          socket.disconnect(true);
+          return;
+        }
+
+        const allowed = await can_edit_content(data.user_id, fresh_capabilities, content_id);
         if (!allowed) {
           socket.emit('error:auth', {
             code: 'FORBIDDEN',
@@ -526,27 +577,54 @@ export function create_socket_server(http_server: Server, app: FastifyInstance):
     });
 
     // Broadcast content changes
-    socket.on('content:change', (payload: unknown) => {
-      if (!rate_limiter.check('content:change')) {
-        emit_realtime_error('RATE_LIMITED', 'Too many content:change events');
-        return;
+    socket.on('content:change', async (payload: unknown) => {
+      try {
+        if (!rate_limiter.check('content:change')) {
+          emit_realtime_error('RATE_LIMITED', 'Too many content:change events');
+          return;
+        }
+
+        const parsed = parse_content_change_payload(payload);
+        if (!parsed) {
+          emit_realtime_error('INVALID_PAYLOAD', 'Invalid content:change payload');
+          return;
+        }
+
+        const { content_id, delta } = parsed;
+        const room = `editing:${content_id}`;
+        if (data.room !== room || data.content_id !== content_id) return;
+
+        // Revalidate capabilities on sensitive mutation/broadcast events for long-lived sessions.
+        const fresh_capabilities = await revalidate_socket_capabilities(socket, true);
+        if (fresh_capabilities === null) {
+          socket.emit('error:auth', { code: 'UNAUTHORIZED', message: 'Session no longer valid' });
+          socket.disconnect(true);
+          return;
+        }
+
+        const allowed = await can_edit_content(data.user_id, fresh_capabilities, content_id);
+        if (!allowed) {
+          socket.leave(room);
+          data.room = undefined;
+          data.content_id = undefined;
+          data.presence = undefined;
+          io.to(room).emit('presence:update', collect_room_presences(io, room, socket.id));
+          socket.emit('error:auth', {
+            code: 'FORBIDDEN',
+            message: 'Not authorized to edit this content',
+          });
+          return;
+        }
+
+        socket.to(room).emit('content:sync', {
+          content_id,
+          delta,
+          user_id: data.user_id,
+        });
+      } catch (error) {
+        log.error('content:change failed', error);
+        emit_realtime_error('INTERNAL_ERROR', 'Failed to process content change');
       }
-
-      const parsed = parse_content_change_payload(payload);
-      if (!parsed) {
-        emit_realtime_error('INVALID_PAYLOAD', 'Invalid content:change payload');
-        return;
-      }
-
-      const { content_id, delta } = parsed;
-      const room = `editing:${content_id}`;
-      if (data.room !== room || data.content_id !== content_id) return;
-
-      socket.to(room).emit('content:sync', {
-        content_id,
-        delta,
-        user_id: data.user_id,
-      });
     });
 
     // Handle disconnect

@@ -12,6 +12,9 @@ import {
   MAX_QUERY_COMPLEXITY,
   MAX_QUERY_DEPTH,
   MAX_QUERY_FIELDS,
+  check_query_safeguards,
+  count_query_operations,
+  estimate_query_tokens,
   create_alias_limit_rule,
   create_complexity_limit_rule,
   create_depth_limit_rule,
@@ -147,5 +150,48 @@ describe('GraphQL abuse limits', () => {
 
     expect(errors.length).toBeGreaterThan(0);
     expect(errors[0]?.extensions?.code).toBe('QUERY_TOO_MANY_FIELDS');
+  });
+});
+
+describe('GraphQL pre-parse safeguards', () => {
+  it('allows a normal query document', () => {
+    const result = check_query_safeguards('query { health { status } }');
+    expect(result.ok).toBe(true);
+    expect(result.tokens).toBeGreaterThan(0);
+    expect(result.operations).toBe(1);
+  });
+
+  it('rejects oversized query documents by character length', () => {
+    const query = `query { health { status } } ${' '.repeat(25_000)}`;
+    const result = check_query_safeguards(query, { max_chars: 100, max_tokens: 10_000, max_operations: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('QUERY_TOO_LARGE');
+  });
+
+  it('rejects query documents exceeding token estimate', () => {
+    const query = 'query { ' + Array.from({ length: 30 }, (_, i) => `f${i}`).join(' ') + ' }';
+    const result = check_query_safeguards(query, { max_chars: 10_000, max_tokens: 10, max_operations: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('QUERY_TOO_MANY_TOKENS');
+  });
+
+  it('rejects documents with multiple operations', () => {
+    const query = `
+      query A { health { status } }
+      query B { health { uptime } }
+    `;
+    const result = check_query_safeguards(query, { max_chars: 10_000, max_tokens: 10_000, max_operations: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('QUERY_TOO_MANY_OPERATIONS');
+  });
+
+  it('counts anonymous operations', () => {
+    expect(count_query_operations('{ health { status } }')).toBe(1);
+  });
+
+  it('estimates tokens conservatively for normal queries', () => {
+    const tokens = estimate_query_tokens('query Q($id: ID!) { content(id: $id) { id title } }');
+    expect(tokens).toBeGreaterThan(5);
+    expect(tokens).toBeLessThan(100);
   });
 });

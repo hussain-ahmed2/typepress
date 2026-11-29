@@ -1,5 +1,22 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalPassThroughEnv": [
+    "DATABASE_URL",
+    "REDIS_URL",
+    "SESSION_SECRET",
+    "SESSION_STORE",
+    "ADMIN_URL",
+    "RENDERER_URL",
+    "API_URL",
+    "NEXT_PUBLIC_API_URL",
+    "PORT",
+    "NODE_ENV",
+    "CSRF_*",
+    "CSP_*",
+    "STORAGE_*",
+    "RATE_LIMIT_*",
+    "LOG_LEVEL"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

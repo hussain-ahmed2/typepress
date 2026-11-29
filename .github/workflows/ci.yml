@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+  pull_request:
+
+# Cancel in-progress runs for the same ref to save CI resources.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gates:
+    name: Quality gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          # Uses packageManager from package.json when present; keep explicit for clarity.
+          version: 9.15.4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test:run
+
+      - name: Check database migration drift
+        # db:generate reads schema only and does not require a live database connection.
+        # If schema changes require a new migration, this step fails with a diff or untracked files.
+        run: |
+          pnpm db:generate
+          if [ -n "$(git status --porcelain -- packages/db/drizzle packages/db/src/schema.ts)" ]; then
+            echo "::error::Database schema/migration drift detected. Run pnpm db:generate and commit the generated migration files."
+            git status --short -- packages/db/drizzle packages/db/src/schema.ts
+            git diff -- packages/db/drizzle packages/db/src/schema.ts
+            exit 1
+          fi

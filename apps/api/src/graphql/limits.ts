@@ -33,6 +33,25 @@ export const MAX_QUERY_FIELDS = 200;
 /** Maximum allowed GraphQL operation body size in bytes (defense-in-depth with route bodyLimit). */
 export const MAX_GRAPHQL_BODY_BYTES = 100_000;
 
+/**
+ * Maximum allowed GraphQL query document length in characters.
+ * Cheap pre-parse safeguard against oversized query payloads.
+ */
+export const MAX_QUERY_CHARS = 20_000;
+
+/**
+ * Maximum allowed approximate GraphQL document tokens.
+ * Conservative pre-parse safeguard when graphql-js maxTokens parser option is unavailable
+ * or not exposed by the current graphql-yoga version.
+ */
+export const MAX_QUERY_TOKENS = 1_500;
+
+/**
+ * Maximum allowed operations in a single GraphQL document.
+ * Prevents batching/multi-operation abuse in a single request.
+ */
+export const MAX_QUERY_OPERATIONS = 1;
+
 /** Default multiplier when a list argument is present but cannot be parsed safely. */
 const DEFAULT_LIST_MULTIPLIER = 10;
 
@@ -321,4 +340,79 @@ export function create_field_count_limit_rule(options: FieldCountLimitOptions): 
       },
     };
   };
+}
+
+/** Result of pre-parse GraphQL document safeguard checks. */
+export interface QuerySafeguardResult {
+  ok: boolean;
+  code?: 'QUERY_TOO_LARGE' | 'QUERY_TOO_MANY_TOKENS' | 'QUERY_TOO_MANY_OPERATIONS';
+  message?: string;
+  tokens?: number;
+  operations?: number;
+}
+
+/**
+ * Estimate GraphQL token count with a conservative lexical scan.
+ * This is a pre-parse safeguard (closest safe alternative when parser maxTokens is unavailable).
+ * It intentionally over-counts some syntax to fail closed on abusive inputs.
+ */
+export function estimate_query_tokens(query: string): number {
+  // Match GraphQL-relevant lexical units: spread, punctuators, strings, numbers, names/comments-ish chunks.
+  // Block strings and numbers count as tokens; punctuation counts as tokens.
+  const matches = query.match(/\.{3}|[_A-Za-z][_0-9A-Za-z]*|[-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#[^\n\r]*|[!$():=@[\]{|}]/g);
+  return matches ? matches.length : 0;
+}
+
+/** Count top-level GraphQL operation definitions/fragments are not operations. */
+export function count_query_operations(query: string): number {
+  // Cheap pre-parse heuristic: count operation keywords. Anonymous operations start with '{'.
+  // This is conservative and used only as an abuse safeguard; real parsing still validates syntax.
+  const operation_keywords = query.match(/\b(query|mutation|subscription)\b/g);
+  const keyword_count = operation_keywords ? operation_keywords.length : 0;
+  const anonymous_operation = /^\s*\{/.test(query) ? 1 : 0;
+  return Math.max(keyword_count, anonymous_operation);
+}
+
+/** Validate query string size/token/operation safeguards before parsing/execution. */
+export function check_query_safeguards(
+  query: string,
+  limits: {
+    max_chars: number;
+    max_tokens: number;
+    max_operations: number;
+  } = {
+    max_chars: MAX_QUERY_CHARS,
+    max_tokens: MAX_QUERY_TOKENS,
+    max_operations: MAX_QUERY_OPERATIONS,
+  },
+): QuerySafeguardResult {
+  if (query.length > limits.max_chars) {
+    return {
+      ok: false,
+      code: 'QUERY_TOO_LARGE',
+      message: `Query length ${query.length} exceeds maximum allowed length ${limits.max_chars}.`,
+    };
+  }
+
+  const tokens = estimate_query_tokens(query);
+  if (tokens > limits.max_tokens) {
+    return {
+      ok: false,
+      code: 'QUERY_TOO_MANY_TOKENS',
+      message: `Query token estimate ${tokens} exceeds maximum allowed tokens ${limits.max_tokens}.`,
+      tokens,
+    };
+  }
+
+  const operations = count_query_operations(query);
+  if (operations > limits.max_operations) {
+    return {
+      ok: false,
+      code: 'QUERY_TOO_MANY_OPERATIONS',
+      message: `Query operation count ${operations} exceeds maximum allowed operations ${limits.max_operations}.`,
+      operations,
+    };
+  }
+
+  return { ok: true, tokens, operations };
 }
