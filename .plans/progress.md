@@ -177,14 +177,20 @@
 - **CI/ops docs**: added GitHub Actions CI workflow (pnpm/Node 24, frozen lockfile, lint/build/test, Drizzle migration drift check), added operations docs and updated deployment/security/getting-started docs.
 - **Fixes**: dev CSP loopback ports (`localhost:*`) for admin/renderer, seed default dev admin password hash (`admin@typepress.dev` / `Typepress123!`), lint fix in graphql limits regex.
 
+### 2026-11-29 — Admin React Query + shadcn sidebar + Puck builder migration (parallel agents)
+- **React Query foundation**: added `@tanstack/react-query`/devtools, `QueryClientProvider`, query client defaults, query key factory, typed `api_request` helpers (`ApiRequestError`), taxonomy hooks; converted taxonomy page to React Query.
+- **shadcn sidebar migration**: added official-style `ui/sidebar.tsx` + `use_mobile`, created `AppSidebar`, migrated dashboard layout to `SidebarProvider/SidebarInset/SidebarTrigger`, preserved nav/logout/active/mobile/accessibility.
+- **Puck builder migration**: replaced custom builder with `@puckeditor/core`, added typed `BuilderBlock[] <-> PuckData` adapter, Puck config for 6 block types, semantic token CSS overrides, preserved `initial_blocks/onChange` and save/load contract; renderer builder normalization hardened.
+- **Fixes**: taxonomy/menu/revision list response-shape guards, tabs focus ring/50, dashboard header separator centering.
+
 ## Verification Log
 - `pnpm build` ✅ (33/33 tasks successful)
-- `pnpm test:run` ✅ (35 passed / 2 skipped, 301 passed / 21 skipped; env-gated e2e)
+- `pnpm test:run` ✅ (35 passed / 2 skipped, 298 passed / 21 skipped; env-gated e2e)
 - `pnpm lint` ✅ (13/13 tasks successful)
 
 ## Remaining Next Steps
-1. **DB operations**: apply Drizzle migrations in real DB env; validate CI drift-check against team workflow; keep lockfile clean on dependency refresh.
-2. **OWASP follow-ups**: CSP nonce migration for stronger XSS defense, further GraphQL cost-model refinement, socket revalidation strategy for very long-lived sessions, dependency audit follow-ups.
-3. **Auth/product hardening**: fully non-enumerating registration flow if product allows; admin controls/audit for lockouts; real Redis integration tests.
-4. **P1 product gaps**: plugin hot reload/unload polish, custom content types/fields, workflows/i18n/webhooks, SEO/ISR revalidation hooks, block editor/content integration polish.
-5. **Quality/ship**: integration/E2E coverage for auth/content/plugin/media/security flows, Dockerfiles/observability, production config/docs hardening.
+1. **Builder follow-ups**: container nesting (Puck slots/zones + schema/renderer/adapter), unknown-legacy block round-trip, drag reorder, undo/redo, image/media picker, richer block library, responsive preview.
+2. **React Query rollout**: convert remaining admin pages/hooks to query key + mutation pattern; avoid server-state duplication in Redux.
+3. **DB operations**: apply Drizzle migrations in real DB env; validate CI drift-check; keep lockfile clean on dependency refresh.
+4. **OWASP follow-ups**: CSP nonce migration, GraphQL cost-model refinement, socket revalidation, dependency audit follow-ups.
+5. **Quality/ship**: integration/E2E coverage for auth/content/plugin/media/builder flows, Dockerfiles/observability, production config/docs hardening.

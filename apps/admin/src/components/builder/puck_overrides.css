@@ -1,0 +1,80 @@
+/**
+ * Puck editor overrides — align Puck UI with Typepress semantic tokens.
+ * Scoped under .tp-puck to avoid leaking styles.
+ */
+
+.tp-puck {
+  --puck-color-azure-04: var(--primary);
+  --puck-color-azure-05: var(--primary);
+  --puck-color-azure-06: var(--primary);
+  --puck-color-azure-07: var(--primary);
+  --puck-color-grey-01: var(--foreground);
+  --puck-color-grey-02: var(--foreground);
+  --puck-color-grey-03: var(--muted-foreground);
+  --puck-color-grey-04: var(--border);
+  --puck-color-grey-05: var(--muted-foreground);
+  --puck-color-grey-08: var(--muted);
+  --puck-color-grey-09: var(--muted);
+  --puck-color-grey-10: var(--background);
+  --puck-color-grey-11: var(--card);
+  --puck-color-grey-12: var(--card);
+  --puck-color-white: var(--card);
+  --puck-color-black: var(--foreground);
+  height: 100%;
+  min-height: 720px;
+}
+
+/* Keep the layout clean and Gutenberg-like. */
+.tp-puck [class*="Puck-layout"],
+.tp-puck [class*="PuckLayout"] {
+  height: 100%;
+  min-height: 720px;
+}
+
+/* Soften chrome and use app surfaces. */
+.tp-puck [class*="Puck-header"],
+.tp-puck [class*="PuckHeader"] {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.tp-puck [class*="Puck-leftSideBar"],
+.tp-puck [class*="PuckLeftSidebar"],
+.tp-puck [class*="Puck-rightSideBar"],
+.tp-puck [class*="PuckRightSidebar"] {
+  background: var(--card);
+}
+
+/* Make component list feel like an inserter. */
+.tp-puck [class*="ComponentList"] button,
+.tp-puck [class*="DrawerItem"] {
+  border-radius: 6px;
+}
+
+/* Canvas frame. */
+.tp-puck [class*="Puck-canvas"],
+.tp-puck [class*="PuckCanvas"] {
+  background: var(--muted);
+}
+
+/* Primary actions. */
+.tp-puck button[class*="primary"],
+.tp-puck [class*="Button--primary"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Inputs align with admin style. */
+.tp-puck input[type="text"],
+.tp-puck input[type="number"],
+.tp-puck textarea,
+.tp-puck select {
+  border-radius: 6px;
+  border-color: var(--border);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.tp-puck label {
+  color: var(--foreground);
+}

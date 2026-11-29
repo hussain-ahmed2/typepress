@@ -6,13 +6,13 @@
  */
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AlertCircle, Plus, Tags, Trash2 } from 'lucide-react';
 import { Controller, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
-import { api } from '@/lib/api_client';
+import { use_create_taxonomy, use_delete_taxonomy, use_taxonomies, type TaxonomyItem } from '@/hooks/use_taxonomy';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,27 +35,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-/** Taxonomy record returned by the API. */
-interface TaxonomyItem {
-  id: string;
-  name: string;
-  slug: string;
-  type: string;
-}
-
-/** Paginated/list envelope used by the taxonomy list endpoint. */
-interface TaxonomyListData {
-  data: TaxonomyItem[];
-}
-
-/** Supported taxonomy types for creation. */
-type TaxonomyType = 'category' | 'tag';
-
-/** Narrows a string to supported taxonomy type values. */
-function to_taxonomy_type(value: string): TaxonomyType {
-  return value === 'tag' ? 'tag' : 'category';
-}
-
 /** Validation schema for taxonomy creation. Slug is optional (auto-derived from name). */
 const create_taxonomy_schema = z.object({
   name: z.string().trim().min(1, 'Name is required'),
@@ -65,44 +44,30 @@ const create_taxonomy_schema = z.object({
 
 type CreateTaxonomyFormValues = z.infer<typeof create_taxonomy_schema>;
 
-/** Renders taxonomy management UI with create and delete actions. */
+/** Renders taxonomy management UI with React Query server state. */
 export default function TaxonomyPage() {
-  const [taxonomies, set_taxonomies] = useState<TaxonomyItem[]>([]);
-  const [loading, set_loading] = useState<boolean>(true);
-  const [load_error, set_load_error] = useState<string | null>(null);
   const [delete_target, set_delete_target] = useState<TaxonomyItem | null>(null);
-  const [deleting_id, set_deleting_id] = useState<string | null>(null);
+
+  // Server state via React Query; mutations invalidate the list cache.
+  const taxonomies_query = use_taxonomies();
+  const create_taxonomy = use_create_taxonomy();
+  const delete_taxonomy = use_delete_taxonomy();
+
+  const taxonomies = taxonomies_query.data ?? [];
+  const loading = taxonomies_query.isLoading;
+  const load_error = taxonomies_query.error?.message ?? null;
 
   const {
     register,
     control,
     handleSubmit,
     reset,
-    formState: { errors, isSubmitting: is_creating },
+    formState: { errors },
   } = useForm<CreateTaxonomyFormValues>({
     resolver: zodResolver(create_taxonomy_schema),
     defaultValues: { name: '', slug: '', type: 'category' },
     mode: 'onSubmit',
   });
-
-  /** Loads taxonomies from the API and updates local list state. */
-  const fetch_taxonomies = useCallback(async (): Promise<void> => {
-    set_loading(true);
-    set_load_error(null);
-
-    const result = await api.get<TaxonomyListData>('/api/taxonomy');
-    if (result.success && result.data) {
-      set_taxonomies(result.data.data);
-    } else {
-      set_load_error(result.error?.message ?? 'Failed to load taxonomies');
-    }
-
-    set_loading(false);
-  }, []);
-
-  useEffect(() => {
-    void fetch_taxonomies();
-  }, [fetch_taxonomies]);
 
   /** Creates a taxonomy using validated form values. */
   async function on_submit_create(values: CreateTaxonomyFormValues): Promise<void> {
@@ -110,37 +75,32 @@ export default function TaxonomyPage() {
     const slug_source = values.slug.trim() || trimmed_name;
     const slug = slug_source.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 
-    const result = await api.post('/api/taxonomy', {
-      name: trimmed_name,
-      slug,
-      type: values.type,
-    });
-
-    if (result.success) {
+    try {
+      await create_taxonomy.mutateAsync({
+        name: trimmed_name,
+        slug,
+        type: values.type,
+      });
       reset({ name: '', slug: '', type: values.type });
       toast.success('Taxonomy created');
-      await fetch_taxonomies();
-    } else {
-      toast.error(result.error?.message ?? 'Failed to create taxonomy');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to create taxonomy';
+      toast.error(message);
     }
   }
 
   /** Deletes the currently selected taxonomy after confirmation. */
   async function handle_delete_confirmed(): Promise<void> {
     if (!delete_target) return;
-
     const target = delete_target;
-    set_deleting_id(target.id);
 
-    const result = await api.delete(`/api/taxonomy/${target.id}`);
-    set_deleting_id(null);
-    set_delete_target(null);
-
-    if (result.success) {
+    try {
+      await delete_taxonomy.mutateAsync(target.id);
+      set_delete_target(null);
       toast.success(`Deleted "${target.name}"`);
-      await fetch_taxonomies();
-    } else {
-      toast.error(result.error?.message ?? 'Failed to delete taxonomy');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to delete taxonomy';
+      toast.error(message);
     }
   }
 
@@ -191,7 +151,7 @@ export default function TaxonomyPage() {
                   <Select
                     value={field.value}
                     onValueChange={(value) => {
-                      if (typeof value === 'string') field.onChange(to_taxonomy_type(value));
+                      if (value === 'category' || value === 'tag') field.onChange(value);
                     }}
                   >
                     <SelectTrigger id="taxonomy-type" className="w-full" aria-invalid={errors.type ? true : undefined}>
@@ -207,9 +167,9 @@ export default function TaxonomyPage() {
               <FieldError errors={[errors.type]} />
             </Field>
 
-            <Button type="submit" disabled={is_creating} className="rounded-md drop-shadow-sm">
-              {is_creating ? <Spinner className="size-4" /> : <Plus className="size-4" aria-hidden="true" />}
-              {is_creating ? 'Adding...' : 'Add'}
+            <Button type="submit" disabled={create_taxonomy.isPending} className="rounded-md drop-shadow-sm">
+              {create_taxonomy.isPending ? <Spinner className="size-4" /> : <Plus className="size-4" aria-hidden="true" />}
+              {create_taxonomy.isPending ? 'Adding...' : 'Add'}
             </Button>
           </form>
         </CardContent>
@@ -258,7 +218,7 @@ export default function TaxonomyPage() {
             </TableHeader>
             <TableBody>
               {taxonomies.map((item) => {
-                const is_deleting = deleting_id === item.id;
+                const is_deleting = delete_taxonomy.isPending && delete_target?.id === item.id;
                 return (
                   <TableRow key={item.id} className="hover:bg-muted/50">
                     <TableCell className="px-6 py-4 font-medium text-foreground">{item.name}</TableCell>
@@ -290,7 +250,7 @@ export default function TaxonomyPage() {
         </Card>
       )}
 
-      <AlertDialog open={delete_target !== null} onOpenChange={(open) => { if (!open && !deleting_id) set_delete_target(null); }}>
+      <AlertDialog open={delete_target !== null} onOpenChange={(open) => { if (!open && !delete_taxonomy.isPending) set_delete_target(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete taxonomy?</AlertDialogTitle>
@@ -299,16 +259,16 @@ export default function TaxonomyPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting_id !== null}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={delete_taxonomy.isPending}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={(event) => {
                 event.preventDefault();
                 void handle_delete_confirmed();
               }}
-              disabled={deleting_id !== null}
+              disabled={delete_taxonomy.isPending}
             >
-              {deleting_id ? 'Deleting...' : 'Delete'}
+              {delete_taxonomy.isPending ? 'Deleting...' : 'Delete'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

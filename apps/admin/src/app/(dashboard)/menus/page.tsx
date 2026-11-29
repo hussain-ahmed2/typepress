@@ -53,11 +53,6 @@ interface Menu {
   items: MenuItem[];
 }
 
-/** List envelope used by menus endpoint. */
-interface MenuListData {
-  data: Menu[];
-}
-
 /** Destructive action pending confirmation. */
 type PendingDelete =
   | { kind: 'menu'; menu: Menu }
@@ -121,9 +116,9 @@ export default function MenusPage() {
     set_loading(true);
     set_load_error(null);
 
-    const result = await api.get<MenuListData>('/api/menus');
-    if (result.success && result.data) {
-      const next_menus = result.data.data;
+    const result = await api.get<Menu[]>('/api/menus');
+    if (result.success && Array.isArray(result.data)) {
+      const next_menus = result.data;
       set_menus(next_menus);
 
       const target_id = preferred_menu_id !== undefined ? preferred_menu_id : selected_menu_id_ref.current;

@@ -3,6 +3,9 @@
  *
  * Security: renders text as React children (escaped), validates URLs, and restricts
  * style values to safe patterns to avoid dangerous HTML/CSS injection.
+ *
+ * Robustness: normalizes malformed/unknown/Puck-adapted builder data into safe typed
+ * blocks so rendering never crashes on unexpected content meta shapes.
  */
 import type { BuilderBlock, BuilderBlockPropValue, BuilderBlockType } from '@typepress/shared-types';
 
@@ -15,8 +18,134 @@ const SAFE_BORDER_STYLES = new Set(['solid', 'dashed', 'dotted', 'double', 'none
 /** Known block types that the renderer can safely display. */
 const BUILDER_BLOCK_TYPES = new Set<BuilderBlockType>(['heading', 'text', 'image', 'button', 'divider', 'container']);
 
+/** Maximum number of blocks to render to avoid pathological payloads. */
+const MAX_BUILDER_BLOCKS = 200;
+
+/** Maximum nesting depth for container children to prevent stack overflow. */
+const MAX_BUILDER_DEPTH = 10;
+
+/** Type guard for primitive builder prop values. */
 function is_builder_prop_value(value: unknown): value is BuilderBlockPropValue {
   return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+/** Type guard for plain object records. */
+function is_record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Extracts a candidate block array from various builder_data shapes.
+ * Supports current format (array), Puck-adapted objects ({ content: [...] }),
+ * and common wrapper shapes ({ blocks: [...] }).
+ */
+function extract_builder_items(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (!is_record(value)) return [];
+
+  // Puck Data shape: { content: [...], root: {...}, zones?: {...} }
+  if (Array.isArray(value.content) && value.content.length > 0) return value.content;
+  // Alternate wrapper shapes seen in integrations/migrations.
+  if (Array.isArray(value.blocks)) return value.blocks;
+  if (Array.isArray(value.data)) return value.data;
+
+  // Puck zones: flatten zone arrays when top-level content is empty/missing.
+  if (is_record(value.zones)) {
+    const zone_items: unknown[] = [];
+    for (const zone_value of Object.values(value.zones)) {
+      if (Array.isArray(zone_value)) {
+        for (const entry of zone_value) zone_items.push(entry);
+      }
+    }
+    if (zone_items.length > 0) return zone_items;
+  }
+
+  // If content exists but was empty, prefer it over falling through to single-block detection.
+  if (Array.isArray(value.content)) return value.content;
+  // Single block object.
+  if (typeof value.type === 'string') return [value];
+
+  return [];
+}
+
+/** Normalizes block type strings, including Puck-style capitalized names. */
+function normalize_block_type(value: unknown): BuilderBlockType | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  return BUILDER_BLOCK_TYPES.has(normalized as BuilderBlockType)
+    ? (normalized as BuilderBlockType)
+    : null;
+}
+
+/** Resolves a stable block id from current or Puck-adapted shapes. */
+function resolve_block_id(record: Record<string, unknown>, props_source: Record<string, unknown>, index: number): string {
+  if (typeof record.id === 'string' && record.id.trim().length > 0) return record.id;
+  if (typeof props_source.id === 'string' && props_source.id.trim().length > 0) return props_source.id;
+  if (typeof record.key === 'string' && record.key.trim().length > 0) return record.key;
+  return `builder-block-${index}`;
+}
+
+/**
+ * Extracts nested children from container-capable block shapes.
+ * Supports `children` on the block and common slot-like prop arrays.
+ */
+function extract_nested_children(record: Record<string, unknown>, props_source: Record<string, unknown>): unknown[] {
+  if (Array.isArray(record.children)) return record.children;
+
+  // Puck slot-style props may carry arrays of component data.
+  const slot_keys = ['children', 'content', 'blocks', 'items'] as const;
+  for (const key of slot_keys) {
+    const candidate = props_source[key];
+    if (!Array.isArray(candidate)) continue;
+    // Heuristic: treat as child blocks only when entries look block-like.
+    if (candidate.some((entry) => is_record(entry) && typeof entry.type === 'string')) {
+      return candidate;
+    }
+  }
+
+  return [];
+}
+
+/** Sanitizes one builder block; returns null for invalid/unsafe entries. */
+function sanitize_builder_block(value: unknown, index: number, depth: number): BuilderBlock | null {
+  if (!is_record(value)) return null;
+
+  const props_source = is_record(value.props) ? value.props : {};
+  const type = normalize_block_type(value.type);
+  if (!type) return null;
+
+  const id = resolve_block_id(value, props_source, index);
+  const props: Record<string, BuilderBlockPropValue> = {};
+
+  for (const [key, prop_value] of Object.entries(props_source)) {
+    // Skip internal/Puck metadata and slot payloads from primitive props.
+    if (key === 'id' || key === 'children' || key === 'content' || key === 'blocks' || key === 'items') {
+      // Preserve slot-like keys only when not used as children; checked below.
+      if (key === 'id') continue;
+    }
+    if (is_builder_prop_value(prop_value)) {
+      props[key] = prop_value;
+    }
+  }
+
+  const block: BuilderBlock = { id, type, props };
+
+  if (type === 'container' && depth < MAX_BUILDER_DEPTH) {
+    const nested_items = extract_nested_children(value, props_source);
+    if (nested_items.length > 0) {
+      const children: BuilderBlock[] = [];
+      for (let child_index = 0; child_index < nested_items.length; child_index += 1) {
+        const child = sanitize_builder_block(nested_items[child_index], child_index, depth + 1);
+        if (child) children.push(child);
+        if (children.length >= MAX_BUILDER_BLOCKS) break;
+      }
+      if (children.length > 0) {
+        block.children = children;
+      }
+    }
+  }
+
+  return block;
 }
 
 /**
@@ -24,27 +153,16 @@ function is_builder_prop_value(value: unknown): value is BuilderBlockPropValue {
  * Used by the renderer because content meta comes from external/API data.
  */
 export function sanitize_builder_blocks(value: unknown): BuilderBlock[] {
-  if (!Array.isArray(value)) return [];
+  const items = extract_builder_items(value);
+  if (items.length === 0) return [];
 
   const blocks: BuilderBlock[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== 'object') continue;
-    const record = item as Record<string, unknown>;
-    if (typeof record.id !== 'string' || record.id.length === 0) continue;
-    if (typeof record.type !== 'string' || !BUILDER_BLOCK_TYPES.has(record.type as BuilderBlockType)) continue;
-
-    const props_source = record.props && typeof record.props === 'object' && !Array.isArray(record.props)
-      ? (record.props as Record<string, unknown>)
-      : {};
-    const props: Record<string, BuilderBlockPropValue> = {};
-    for (const [key, prop_value] of Object.entries(props_source)) {
-      if (is_builder_prop_value(prop_value)) {
-        props[key] = prop_value;
-      }
+  for (let index = 0; index < items.length; index += 1) {
+    const block = sanitize_builder_block(items[index], index, 0);
+    if (block) {
+      blocks.push(block);
+      if (blocks.length >= MAX_BUILDER_BLOCKS) break;
     }
-
-    blocks.push({ id: record.id, type: record.type as BuilderBlockType, props });
-    if (blocks.length >= 200) break;
   }
 
   return blocks;
@@ -87,12 +205,12 @@ function clamp(value: number, min: number, max: number): number {
 
 /** Renders an array of builder blocks, ignoring unknown/invalid entries. */
 export function BuilderBlocksRenderer({ blocks }: { blocks: readonly BuilderBlock[] }) {
-  if (blocks.length === 0) return null;
+  if (!Array.isArray(blocks) || blocks.length === 0) return null;
 
   return (
     <div className="space-y-4">
-      {blocks.map((block) => (
-        <BuilderBlockRenderer key={block.id} block={block} />
+      {blocks.map((block, index) => (
+        <BuilderBlockRenderer key={block.id || `block-${index}`} block={block} />
       ))}
     </div>
   );
@@ -100,7 +218,10 @@ export function BuilderBlocksRenderer({ blocks }: { blocks: readonly BuilderBloc
 
 /** Renders a single builder block with safe defaults. */
 export function BuilderBlockRenderer({ block }: { block: BuilderBlock }) {
+  if (!block || typeof block !== 'object') return null;
+
   const { type, props } = block;
+  if (!props || typeof props !== 'object') return null;
 
   switch (type) {
     case 'heading': {
@@ -197,6 +318,7 @@ export function BuilderBlockRenderer({ block }: { block: BuilderBlock }) {
     }
 
     case 'container': {
+      const children = Array.isArray(block.children) ? block.children : [];
       return (
         <div
           style={{
@@ -206,7 +328,13 @@ export function BuilderBlockRenderer({ block }: { block: BuilderBlock }) {
           }}
           className="rounded-md border border-dashed border-border"
         >
-          {/* Containers currently have no nested children in the block schema. */}
+          {children.length > 0 ? (
+            <div className="space-y-4">
+              {children.map((child, index) => (
+                <BuilderBlockRenderer key={child.id || `${block.id}-child-${index}`} block={child} />
+              ))}
+            </div>
+          ) : null}
         </div>
       );
     }

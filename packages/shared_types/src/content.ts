@@ -13,6 +13,8 @@ export interface BuilderBlock {
   id: string;
   type: BuilderBlockType;
   props: Record<string, BuilderBlockPropValue>;
+  /** Optional nested blocks for container/slot-capable blocks (future/Puck-adapted). */
+  children?: BuilderBlock[];
 }
 
 export interface ContentMeta {

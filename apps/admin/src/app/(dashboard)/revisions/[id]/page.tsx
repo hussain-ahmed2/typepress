@@ -54,12 +54,14 @@ export default function RevisionsPage() {
       set_load_error(null);
 
       try {
-        const result = await api.get<RevisionsResponse>(`/api/content/${content_id}/revisions`);
+        const result = await api.get<Revision[] | RevisionsResponse>(`/api/content/${content_id}/revisions`);
         if (cancelled) return;
 
         if (result.success && result.data) {
-          // API client may return the envelope as data; preserve existing shape.
-          set_revisions(Array.isArray(result.data.data) ? result.data.data : []);
+          // Support both array and legacy envelope shapes.
+          const payload = result.data;
+          const list = Array.isArray(payload) ? payload : Array.isArray(payload.data) ? payload.data : [];
+          set_revisions(list);
         } else {
           set_load_error(result.error?.message ?? 'Failed to load revisions.');
         }
