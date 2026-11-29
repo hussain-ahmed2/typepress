@@ -194,3 +194,15 @@
 3. **DB operations**: apply Drizzle migrations in real DB env; validate CI drift-check; keep lockfile clean on dependency refresh.
 4. **OWASP follow-ups**: CSP nonce migration, GraphQL cost-model refinement, socket revalidation, dependency audit follow-ups.
 5. **Quality/ship**: integration/E2E coverage for auth/content/plugin/media/builder flows, Dockerfiles/observability, production config/docs hardening.
+## 2026-11-29 - Editor A-Z production plan reviewed and documented
+
+### Changes
+- Drafted full A-Z production editor plan (no MVP) and ran three parallel review subagents: architecture/data migration, security/validation/abuse prevention, UX/a11y/performance.
+- Consolidated review findings into `.plans/editor-production-plan.md`.
+- Key review-driven decisions: canonical `meta.builder_document` v1 with dual-read legacy compatibility; new `builder-core` package for schemas/normalizer/migrations/allowlists; unknown-block structural preservation; restore revalidation; Typepress-owned editor shell; save state machine with optimistic concurrency/conflict/recovery; strict payload/URL/rich-text/authz/rate-limit controls.
+
+### Verification
+- Pending in this batch: `pnpm build`, `pnpm test:run`, `pnpm lint` before commit/push (plan/docs-only change).
+
+### Next
+- Get approval, then start P0 Contract & Safety: builder-core, API validation/restore/authz/concurrency hardening, admin/renderer normalizer wiring, tests.
