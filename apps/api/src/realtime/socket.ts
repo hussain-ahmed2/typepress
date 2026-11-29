@@ -84,6 +84,15 @@ export const SOCKET_RATE_LIMITS: Record<SocketEventName, RateLimitConfig> = {
   'content:change': { max_events: 20, window_ms: 1_000 },
 };
 
+/** Max Socket.IO transport buffer size to cap inbound frame abuse. */
+export const MAX_SOCKET_BUFFER_BYTES = 128 * 1024;
+
+/** Connection throttling: max connect attempts per IP within window. */
+export const SOCKET_CONNECT_RATE_LIMIT: RateLimitConfig = {
+  max_events: 30,
+  window_ms: 60_000,
+};
+
 export interface JoinEditingPayload {
   content_id: string;
 }
@@ -270,6 +279,59 @@ export function create_socket_rate_limiter(): SocketRateLimiter {
   return new SocketRateLimiter(SOCKET_RATE_LIMITS);
 }
 
+/** In-memory per-IP fixed-window limiter for socket connection attempts. */
+export class SocketConnectionRateLimiter {
+  private readonly windows = new Map<string, RateLimitState>();
+
+  constructor(
+    private readonly limit: RateLimitConfig,
+    private readonly max_tracked_ips: number = 10_000,
+  ) {}
+
+  /** Returns true when a connection attempt from IP is allowed. */
+  check(ip: string, now: number = Date.now()): boolean {
+    const normalized_ip = ip.trim() || 'unknown';
+    this.prune_if_needed(now);
+
+    const current = this.windows.get(normalized_ip);
+    if (!current || now >= current.reset_at) {
+      this.windows.set(normalized_ip, { count: 1, reset_at: now + this.limit.window_ms });
+      return true;
+    }
+
+    if (current.count >= this.limit.max_events) {
+      return false;
+    }
+
+    current.count += 1;
+    return true;
+  }
+
+  /** Lazy cleanup to bound memory usage. */
+  private prune_if_needed(now: number): void {
+    if (this.windows.size < this.max_tracked_ips) return;
+    for (const [ip, state] of this.windows) {
+      if (now >= state.reset_at) {
+        this.windows.delete(ip);
+      }
+    }
+    // If still oversized after pruning expired entries, drop oldest map entries (Map preserves insertion order).
+    if (this.windows.size >= this.max_tracked_ips) {
+      const overflow = this.windows.size - this.max_tracked_ips + 1;
+      let removed = 0;
+      for (const ip of this.windows.keys()) {
+        this.windows.delete(ip);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+  }
+}
+
+export function create_socket_connection_rate_limiter(): SocketConnectionRateLimiter {
+  return new SocketConnectionRateLimiter(SOCKET_CONNECT_RATE_LIMIT);
+}
+
 /** Check whether a user can edit content (any-content or own-content capability). */
 export async function can_edit_content(user_id: string, capabilities: Capability[], content_id: string): Promise<boolean> {
   const caps = new CapabilityChecker(capabilities);
@@ -357,6 +419,18 @@ export function create_socket_server(http_server: Server, app: FastifyInstance):
       methods: ['GET', 'POST'],
       credentials: true,
     },
+    // Cap inbound frame size; event-level delta validation provides defense-in-depth.
+    maxHttpBufferSize: MAX_SOCKET_BUFFER_BYTES,
+  });
+
+  const connection_rate_limiter = create_socket_connection_rate_limiter();
+  io.use((socket, next) => {
+    const ip = socket.handshake.address || socket.request.socket.remoteAddress || 'unknown';
+    if (!connection_rate_limiter.check(ip)) {
+      next(new Error('RATE_LIMITED'));
+      return;
+    }
+    next();
   });
 
   io.use(create_socket_auth_middleware(app));
@@ -364,7 +438,7 @@ export function create_socket_server(http_server: Server, app: FastifyInstance):
   io.on('connection', (socket) => {
     const data = get_socket_data(socket);
     const rate_limiter = create_socket_rate_limiter();
-    log.info(` Client connected: ${socket.id} (user=${data.user_id})`);
+    log.info(`Client connected: ${socket.id}`);
 
     const emit_realtime_error = (code: string, message: string): void => {
       socket.emit('error:realtime', { code, message });
@@ -418,7 +492,7 @@ export function create_socket_server(http_server: Server, app: FastifyInstance):
         data.content_id = content_id;
 
         io.to(room).emit('presence:update', collect_room_presences(io, room));
-        log.info(` ${data.user_name} joined room ${room}`);
+        log.info(`Socket joined editing room ${room}`);
       } catch (error) {
         log.error('join:editing failed', error);
         socket.emit('error:auth', { code: 'INTERNAL_ERROR', message: 'Failed to join editing room' });
@@ -482,7 +556,7 @@ export function create_socket_server(http_server: Server, app: FastifyInstance):
 
       if (room && presence) {
         io.to(room).emit('presence:update', collect_room_presences(io, room, socket.id));
-        log.info(` ${presence.user_name} left room ${room}`);
+        log.info(`Socket left editing room ${room}`);
       }
     });
   });

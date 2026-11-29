@@ -127,6 +127,11 @@ function create_storage_mock(): StorageAdapter & { upload: ReturnType<typeof vi.
 
 function create_image_service_mock(): ImageService {
   return {
+    get_metadata: vi.fn(async () => ({
+      width: 10,
+      height: 10,
+      format: 'png',
+    })),
     process_upload_image: vi.fn(async (buffer: Buffer) => ({
       buffer,
       width: 10,
@@ -431,5 +436,131 @@ describe('MediaService', () => {
     expect(first_media?.variants).toEqual([
       { name: 'thumbnail', key: 'k1', url: '/u/1', width: 150, height: 150, size: 10, mimetype: 'image/webp' },
     ]);
+  });
+
+  it('rejects SVG uploads containing active script content', async () => {
+    const storage = create_storage_mock();
+    const service = new MediaService({ storage, images: create_image_service_mock() });
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+    const result = await service.upload_file(
+      { filename: 'icon.svg', mimetype: 'image/svg+xml', buffer: svg },
+      'user-1',
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error?.code).toBe('INVALID_FILE_TYPE');
+    expect(storage.upload).not.toHaveBeenCalled();
+  });
+
+  it('rejects images exceeding maximum allowed dimensions', async () => {
+    const storage = create_storage_mock();
+    const images = create_image_service_mock();
+    (images as unknown as { get_metadata: ReturnType<typeof vi.fn> }).get_metadata = vi.fn(async () => ({
+      width: 20000,
+      height: 100,
+      format: 'png',
+    }));
+    const service = new MediaService({ storage, images });
+    const png_buffer = await create_png_buffer();
+
+    const result = await service.upload_file(
+      { filename: 'huge.png', mimetype: 'image/png', buffer: png_buffer },
+      'user-1',
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error?.code).toBe('INVALID_IMAGE');
+    expect(storage.upload).not.toHaveBeenCalled();
+  });
+
+  it('rejects text uploads with binary/null-byte content', async () => {
+    const storage = create_storage_mock();
+    const service = new MediaService({ storage, images: create_image_service_mock() });
+
+    const result = await service.upload_file(
+      {
+        filename: 'notes.txt',
+        mimetype: 'text/plain',
+        buffer: Buffer.from([0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x00, 0x77]),
+      },
+      'user-1',
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error?.code).toBe('INVALID_FILE_TYPE');
+    expect(storage.upload).not.toHaveBeenCalled();
+  });
+
+  it('sanitizes filenames and stores keys within the media prefix', async () => {
+    const storage = create_storage_mock();
+    const images = create_image_service_mock();
+    const service = new MediaService({ storage, images });
+    const png_buffer = await create_png_buffer();
+
+    const insert_chain = queue_insert([]);
+    insert_chain.returning.mockImplementation(async () => {
+      const values = insert_chain.values.mock.calls[0]?.[0] as Record<string, unknown>;
+      return [{
+        id: 'media-safe',
+        filename: values.filename,
+        mimetype: values.mimetype,
+        size: values.size,
+        url: values.url,
+        storage_key: values.storage_key,
+        width: values.width,
+        height: values.height,
+        variants: values.variants,
+        uploader_id: values.uploader_id,
+        created_at: new Date('2026-01-01T00:00:00.000Z'),
+      }];
+    });
+
+    const result = await service.upload_file(
+      { filename: '../../evil ../photo$.png', mimetype: 'image/png', buffer: png_buffer },
+      'user-1',
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.data?.filename).toMatch(/^[a-zA-Z0-9._-]+$/);
+    expect(result.data?.storage_key).toMatch(/^media\/\d{4}\/\d{2}\/[a-f0-9-]+-[a-zA-Z0-9._-]+$/);
+    expect(result.data?.storage_key).not.toContain('..');
+  });
+
+  it('does not leak internal storage error messages', async () => {
+    const storage = create_storage_mock();
+    storage.upload.mockRejectedValue(new Error('/etc/secret/path: permission denied'));
+    const service = new MediaService({ storage, images: create_image_service_mock() });
+    const png_buffer = await create_png_buffer();
+
+    const result = await service.upload_file(
+      { filename: 'photo.png', mimetype: 'image/png', buffer: png_buffer },
+      'user-1',
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error?.code).toBe('STORAGE_ERROR');
+    expect(result.error?.message).toBe('Failed to store uploaded file');
+    expect(result.error?.message).not.toContain('/etc/secret');
+  });
+
+  it('ignores unsafe variant keys outside media scope during delete', async () => {
+    const storage = create_storage_mock();
+    const service = new MediaService({ storage, images: create_image_service_mock() });
+    queue_select([{
+      id: 'media-1',
+      storage_key: 'media/2026/05/file.png',
+      url: '/uploads/media/2026/05/file.png',
+      variants: [
+        { name: 'thumbnail', key: '../../secret.txt', url: '/uploads/../../secret.txt', width: 150, height: 150, size: 100, mimetype: 'image/webp' },
+      ],
+    }]);
+    queue_delete([]);
+
+    const result = await service.delete('media-1');
+
+    expect(result.success).toBe(true);
+    expect(storage.delete).toHaveBeenCalledTimes(1);
+    expect(storage.delete).toHaveBeenCalledWith('media/2026/05/file.png');
   });
 });

@@ -15,6 +15,8 @@ export interface GraphQLContext {
   request: FastifyRequest;
   reply: FastifyReply;
   user_id: string | null;
+  /** Request-scoped cached actor to avoid repeated DB lookups in resolvers/field guards. */
+  _actor?: GraphQLActor | null;
 }
 
 /** Authenticated actor with resolved capabilities for resolver-level authorization. */
@@ -114,9 +116,13 @@ export async function require_any_capability(
 /**
  * Resolve the authenticated actor with capabilities.
  * Use this when resolvers need both identity and capability checks (e.g. ownership + publish).
+ * Caches per request to avoid repeated DB lookups across resolvers/field guards.
  */
 export async function require_actor(context: GraphQLContext): Promise<GraphQLActor> {
   const user_id = require_auth(context);
+  if (context._actor && context._actor.user_id === user_id) {
+    return context._actor;
+  }
 
   const [user] = await db
     .select({ capabilities: users.capabilities })
@@ -125,13 +131,29 @@ export async function require_actor(context: GraphQLContext): Promise<GraphQLAct
     .limit(1);
 
   if (!user) {
+    context._actor = null;
     throw new GraphQLError('User not found', {
       extensions: { code: 'UNAUTHORIZED', http: { status: 401 } },
     });
   }
 
-  return {
+  const actor: GraphQLActor = {
     user_id,
     capabilities: new CapabilityChecker(user.capabilities as Capability[]),
   };
+  context._actor = actor;
+  return actor;
+}
+
+/**
+ * Resolve authenticated actor when present; returns null for anonymous requests.
+ * Useful for optional field-level authorization/redaction.
+ */
+export async function get_actor(context: GraphQLContext): Promise<GraphQLActor | null> {
+  if (!context.user_id) return null;
+  try {
+    return await require_actor(context);
+  } catch {
+    return null;
+  }
 }

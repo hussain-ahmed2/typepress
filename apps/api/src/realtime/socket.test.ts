@@ -47,10 +47,14 @@ import {
   parse_join_editing_payload,
   parse_cursor_move_payload,
   parse_content_change_payload,
+  SocketConnectionRateLimiter,
   SocketRateLimiter,
+  SOCKET_CONNECT_RATE_LIMIT,
   SOCKET_RATE_LIMITS,
   MAX_CONTENT_ID_LENGTH,
+  MAX_CURSOR_POSITION,
   MAX_DELTA_BYTES,
+  MAX_SOCKET_BUFFER_BYTES,
 } from './socket';
 
 interface MockDb {
@@ -255,6 +259,7 @@ describe('socket payload validation', () => {
     expect(parse_cursor_move_payload({ content_id: 'c1', position: -1 })).toBeNull();
     expect(parse_cursor_move_payload({ content_id: 'c1', position: Number.NaN })).toBeNull();
     expect(parse_cursor_move_payload({ content_id: 'c1', position: Number.POSITIVE_INFINITY })).toBeNull();
+    expect(parse_cursor_move_payload({ content_id: 'c1', position: MAX_CURSOR_POSITION + 1 })).toBeNull();
     expect(parse_cursor_move_payload({ content_id: 'c1', position: '3' })).toBeNull();
     expect(parse_cursor_move_payload({ content_id: '', position: 1 })).toBeNull();
   });
@@ -308,5 +313,28 @@ describe('SocketRateLimiter', () => {
     expect(SOCKET_RATE_LIMITS['join:editing'].max_events).toBeGreaterThan(0);
     expect(SOCKET_RATE_LIMITS['cursor:move'].max_events).toBeGreaterThan(0);
     expect(SOCKET_RATE_LIMITS['content:change'].max_events).toBeGreaterThan(0);
+  });
+});
+
+describe('SocketConnectionRateLimiter', () => {
+  it('blocks excessive connection attempts from same IP', () => {
+    const limiter = new SocketConnectionRateLimiter({ max_events: 2, window_ms: 1000 });
+    expect(limiter.check('127.0.0.1', 100)).toBe(true);
+    expect(limiter.check('127.0.0.1', 200)).toBe(true);
+    expect(limiter.check('127.0.0.1', 300)).toBe(false);
+  });
+
+  it('tracks IPs independently and resets after window', () => {
+    const limiter = new SocketConnectionRateLimiter({ max_events: 1, window_ms: 1000 });
+    expect(limiter.check('1.1.1.1', 100)).toBe(true);
+    expect(limiter.check('2.2.2.2', 100)).toBe(true);
+    expect(limiter.check('1.1.1.1', 200)).toBe(false);
+    expect(limiter.check('1.1.1.1', 1100)).toBe(true);
+  });
+
+  it('exports safe socket buffer and connect limit defaults', () => {
+    expect(MAX_SOCKET_BUFFER_BYTES).toBeGreaterThanOrEqual(64 * 1024);
+    expect(SOCKET_CONNECT_RATE_LIMIT.max_events).toBeGreaterThan(0);
+    expect(SOCKET_CONNECT_RATE_LIMIT.window_ms).toBeGreaterThan(0);
   });
 });

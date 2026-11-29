@@ -1,38 +1,74 @@
-import { create_logger } from "./logger";
-const log = create_logger("Security");
+import { create_logger } from './logger';
 /**
  * Rate Limiting — Configurable rate limits for API endpoints.
  *
- * Limits:
+ * Defaults:
  *   - Global: 100 requests/minute
- *   - Auth: 5 attempts/minute
- *   - API: 60 requests/minute
- *   - Search: 30 requests/minute
+ *   - Auth (/api/auth/*): 10 requests/minute unless a route sets an explicit limit
  *
- * All limits configurable via environment variables.
+ * Route-specific limits can override defaults via Fastify route config:
+ *   config: { rateLimit: { max, timeWindow } }
  */
 import rateLimit from '@fastify/rate-limit';
 import type { FastifyInstance } from 'fastify';
 
+const log = create_logger('Security');
+
+interface RateLimitRouteConfig {
+  rateLimit?: {
+    max?: number;
+    timeWindow?: string | number;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+/** Parse a positive integer env var with a safe fallback. */
+function parse_positive_int(value: string | undefined, fallback: number): number {
+  if (!value) return fallback;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 export async function register_rate_limiting(app: FastifyInstance): Promise<void> {
-  await app.register(rateLimit, {
-    max: parseInt(process.env.RATE_LIMIT_GLOBAL || '100', 10),
-    timeWindow: '1 minute',
-    errorResponseBuilder: (_request, context) => ({
-      success: false,
-      error: {
-        code: 'RATE_LIMITED',
-        message: `Rate limit exceeded. Try again in ${Math.ceil(context.ttl / 1000)} seconds.`,
+  const global_max = parse_positive_int(process.env.RATE_LIMIT_GLOBAL, 100);
+  const auth_max = parse_positive_int(process.env.RATE_LIMIT_AUTH, 10);
+
+  // Apply stricter default for auth endpoints unless the route explicitly configures rateLimit.
+  app.addHook('onRoute', (route_options) => {
+    const url = route_options.url;
+    if (typeof url !== 'string' || !url.startsWith('/api/auth')) return;
+
+    const existing_config = (route_options.config ?? {}) as RateLimitRouteConfig;
+    if (existing_config.rateLimit) return;
+
+    route_options.config = {
+      ...existing_config,
+      rateLimit: {
+        max: auth_max,
+        timeWindow: '1 minute',
       },
-    }),
+    };
   });
 
-  // Stricter limit for auth endpoints
-  app.addHook('onRequest', async (request, reply) => {
-    if (request.url.startsWith('/api/auth')) {
-      reply.header('X-RateLimit-Limit', process.env.RATE_LIMIT_AUTH || '5');
-    }
+  await app.register(rateLimit, {
+    global: true,
+    max: global_max,
+    timeWindow: '1 minute',
+    addHeaders: {
+      'x-ratelimit-limit': true,
+      'x-ratelimit-remaining': true,
+      'x-ratelimit-reset': true,
+      'retry-after': true,
+    },
+    errorResponseBuilder: (_request, context) => {
+      const error = new Error(
+        `Rate limit exceeded. Try again in ${Math.ceil(context.ttl / 1000)} seconds.`,
+      ) as Error & { statusCode: number };
+      error.statusCode = context.statusCode;
+      return error;
+    },
   });
 
-  log.info("Rate limiting enabled");
+  log.info(`Rate limiting enabled (global=${global_max}/min, auth_default=${auth_max}/min)`);
 }

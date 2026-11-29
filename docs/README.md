@@ -69,7 +69,7 @@ Welcome to Typepress — a TypeScript-native CMS designed to surpass WordPress.
 | API | Fastify 5 |
 | Admin | Next.js 15, React 19, Redux Toolkit |
 | Renderer | Next.js 15 (SSR/ISR) |
-| Database | PostgreSQL 16 via Prisma |
+| Database | PostgreSQL 16 via Drizzle ORM |
 | Cache | Redis 7 |
 | Real-time | Socket.IO |
 | GraphQL | GraphQL Yoga |

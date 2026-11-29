@@ -8,7 +8,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-const env_schema = z.object({
+export const env_schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   API_PORT: z.coerce.number().default(8000),
   API_HOST: z.string().default('0.0.0.0'),
@@ -33,6 +33,7 @@ const env_schema = z.object({
       if (value === undefined) return undefined;
       return value === 'true';
     }),
+  CSRF_TRUSTED_ORIGINS: z.string().optional(),
   // Storage: local filesystem (default) or S3-compatible object storage (MinIO/S3).
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_PATH: z.string().default('uploads'),
@@ -61,7 +62,31 @@ const env_schema = z.object({
       return value === 'true';
     }),
 }).superRefine((env, ctx) => {
-  // Fail closed for insecure defaults in production.
+  // ADMIN_URL is used for CORS/CSRF origin trust; it must be a concrete origin, never wildcard.
+  const admin_origin = normalize_origin(env.ADMIN_URL);
+  if (env.ADMIN_URL.trim() === '*' || !admin_origin) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['ADMIN_URL'],
+      message: 'ADMIN_URL must be a valid absolute URL origin and cannot be "*"',
+    });
+  }
+
+  if (env.CSRF_TRUSTED_ORIGINS) {
+    for (const entry of env.CSRF_TRUSTED_ORIGINS.split(',')) {
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      if (trimmed === '*' || !normalize_origin(trimmed)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CSRF_TRUSTED_ORIGINS'],
+          message: `CSRF_TRUSTED_ORIGINS contains invalid origin: "${trimmed}"`,
+        });
+      }
+    }
+  }
+
+  // Fail closed for insecure defaults and missing critical secrets in production.
   if (env.NODE_ENV === 'production') {
     if (env.SESSION_SECRET === 'dev-only-session-secret-change-in-production-32') {
       ctx.addIssue({
@@ -70,12 +95,40 @@ const env_schema = z.object({
         message: 'SESSION_SECRET must be set to a strong secret in production',
       });
     }
+    if (!env.DATABASE_URL.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['DATABASE_URL'],
+        message: 'DATABASE_URL must be set in production',
+      });
+    }
+    if (!env.REDIS_URL.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['REDIS_URL'],
+        message: 'REDIS_URL must be set in production',
+      });
+    }
   }
 });
 
-const parsed_config = env_schema.parse(process.env);
+/** Normalize a URL to its origin; returns null for invalid or wildcard values. */
+function normalize_origin(value: string): string | null {
+  if (value.trim() === '*') return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
 
-export const config = {
-  ...parsed_config,
-  SESSION_STORE: parsed_config.SESSION_STORE ?? (parsed_config.NODE_ENV === 'production' ? 'redis' : 'memory'),
-};
+/** Parse and normalize environment config. Exported for targeted security tests. */
+export function parse_config(env: NodeJS.ProcessEnv) {
+  const parsed_config = env_schema.parse(env);
+  return {
+    ...parsed_config,
+    SESSION_STORE: parsed_config.SESSION_STORE ?? (parsed_config.NODE_ENV === 'production' ? 'redis' : 'memory'),
+  };
+}
+
+export const config = parse_config(process.env);

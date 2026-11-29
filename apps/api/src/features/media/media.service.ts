@@ -2,11 +2,16 @@
  * Media Service — Business logic for media upload, listing, and deletion.
  *
  * Upload pipeline:
- *   1. Validate file size/type and sniff magic bytes.
+ *   1. Validate file size/type, sniff magic bytes, and enforce image dimension limits.
  *   2. For images, normalize via Sharp (auto-orient, constrain max dimensions).
  *   3. Store file through the configured StorageAdapter (local or S3/MinIO).
  *   4. Persist media metadata in the database.
  *   5. On DB failure, best-effort cleanup of stored object.
+ *
+ * Security notes:
+ * - Client MIME type is never trusted alone; content signatures/sanity checks are enforced.
+ * - Storage keys are normalized and constrained to the media/ prefix.
+ * - No remote URL fetching exists in this upload pipeline (SSRF not applicable here).
  */
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -50,6 +55,15 @@ export interface MediaServiceDependencies {
 /** Maximum upload size (10 MB). */
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
+/** Maximum allowed image dimension (width or height) to reduce decompression-bomb risk. */
+export const MAX_IMAGE_DIMENSION = 12_000;
+
+/** Maximum allowed image pixel count (width * height). */
+export const MAX_IMAGE_PIXELS = 80_000_000;
+
+/** Storage key prefix enforced for media objects. */
+const MEDIA_STORAGE_KEY_PREFIX = 'media/';
+
 const ALLOWED_MIME_TYPES = new Set<string>([
   // Images
   'image/jpeg',
@@ -73,14 +87,16 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'video/quicktime',
 ]);
 
-/** Magic-byte signatures for common file types. */
+/** Magic-byte signatures for file types with stable binary headers. */
 const MAGIC_SIGNATURES: Array<{ mimetype: string; bytes: number[]; offset?: number }> = [
   { mimetype: 'image/jpeg', bytes: [0xff, 0xd8, 0xff] },
   { mimetype: 'image/png', bytes: [0x89, 0x50, 0x4e, 0x47] },
   { mimetype: 'image/gif', bytes: [0x47, 0x49, 0x46, 0x38] },
-  { mimetype: 'image/webp', bytes: [0x57, 0x45, 0x42, 0x50], offset: 8 }, // "WEBP" at offset 8, after "RIFF...."
+  { mimetype: 'image/webp', bytes: [0x57, 0x45, 0x42, 0x50], offset: 8 }, // "WEBP" in RIFF container
   { mimetype: 'application/pdf', bytes: [0x25, 0x50, 0x44, 0x46] }, // %PDF
-  { mimetype: 'video/mp4', bytes: [0x66, 0x74, 0x79, 0x70], offset: 4 }, // "ftyp" at offset 4
+  { mimetype: 'audio/wav', bytes: [0x57, 0x41, 0x56, 0x45], offset: 8 }, // "WAVE" in RIFF container
+  { mimetype: 'audio/ogg', bytes: [0x4f, 0x67, 0x67, 0x53] }, // "OggS"
+  { mimetype: 'video/webm', bytes: [0x1a, 0x45, 0xdf, 0xa3] }, // EBML header
 ];
 
 export class MediaService {
@@ -141,15 +157,32 @@ export class MediaService {
       return { success: false, error: sniff_error };
     }
 
+    const content_error = validate_file_content(file.buffer, normalized_mimetype);
+    if (content_error) {
+      return { success: false, error: content_error };
+    }
+
     let processed_buffer = file.buffer;
     let processed_mimetype = normalized_mimetype;
     let width: number | null = null;
     let height: number | null = null;
 
-    const should_process_image = is_image_mimetype(processed_mimetype) && processed_mimetype !== 'image/svg+xml';
+    const should_process_image =
+      is_image_mimetype(processed_mimetype) && processed_mimetype !== 'image/svg+xml';
     if (should_process_image) {
       try {
+        const metadata = await this.images.get_metadata(file.buffer);
+        const dimension_error = validate_image_dimensions(metadata.width, metadata.height);
+        if (dimension_error) {
+          return { success: false, error: dimension_error };
+        }
+
         const processed = await this.images.process_upload_image(file.buffer);
+        const processed_dimension_error = validate_image_dimensions(processed.width, processed.height);
+        if (processed_dimension_error) {
+          return { success: false, error: processed_dimension_error };
+        }
+
         processed_buffer = processed.buffer;
         width = processed.width ?? null;
         height = processed.height ?? null;
@@ -167,6 +200,10 @@ export class MediaService {
     }
 
     const storage_key = create_storage_key(safe_filename);
+    const storage_key_error = assert_media_storage_key(storage_key);
+    if (storage_key_error) {
+      return { success: false, error: storage_key_error };
+    }
 
     let stored: { key: string; url: string };
     try {
@@ -175,12 +212,12 @@ export class MediaService {
         buffer: processed_buffer,
         mimetype: processed_mimetype,
       });
-    } catch (error: unknown) {
+    } catch {
       return {
         success: false,
         error: {
           code: 'STORAGE_ERROR',
-          message: get_error_message(error, 'Failed to store uploaded file'),
+          message: 'Failed to store uploaded file',
         },
       };
     }
@@ -220,7 +257,7 @@ export class MediaService {
       }
 
       return { success: true, data: to_media_record(created_media) };
-    } catch (error: unknown) {
+    } catch {
       // Best-effort cleanup so storage does not accumulate orphaned objects.
       await this.storage.delete(stored.key).catch(() => undefined);
       await this.delete_stored_keys(variants.map((variant) => variant.key));
@@ -228,7 +265,7 @@ export class MediaService {
         success: false,
         error: {
           code: 'DATABASE_ERROR',
-          message: get_error_message(error, 'Failed to persist media record'),
+          message: 'Failed to persist media record',
         },
       };
     }
@@ -245,12 +282,12 @@ export class MediaService {
     let generated: GeneratedImageVariant[];
     try {
       generated = await this.images.generate_variants(source_buffer, IMAGE_VARIANT_SPECS);
-    } catch (error: unknown) {
+    } catch {
       return {
         success: false,
         error: {
           code: 'INVALID_IMAGE',
-          message: get_error_message(error, 'Failed to generate image variants'),
+          message: 'Failed to generate image variants',
         },
         uploaded_keys: [],
       };
@@ -261,6 +298,15 @@ export class MediaService {
 
     for (const variant of generated) {
       const variant_key = create_variant_storage_key(original_storage_key, variant.name, variant.format);
+      const key_error = assert_media_storage_key(variant_key);
+      if (key_error) {
+        return {
+          success: false,
+          error: key_error,
+          uploaded_keys,
+        };
+      }
+
       try {
         const stored = await this.storage.upload({
           key: variant_key,
@@ -277,12 +323,12 @@ export class MediaService {
           size: variant.size,
           mimetype: variant.mimetype,
         });
-      } catch (error: unknown) {
+      } catch {
         return {
           success: false,
           error: {
             code: 'STORAGE_ERROR',
-            message: get_error_message(error, `Failed to store image variant "${variant.name}"`),
+            message: 'Failed to store image variant',
           },
           uploaded_keys,
         };
@@ -325,20 +371,26 @@ export class MediaService {
    * Used by media deletion where DB record should remain when storage cleanup fails.
    */
   private async delete_storage_keys_strict(keys: string[]): Promise<ApiResponse['error'] | null> {
-    const failures: string[] = [];
+    let has_failures = false;
 
     for (const key of keys) {
+      const key_error = assert_media_storage_key(key);
+      if (key_error) {
+        has_failures = true;
+        continue;
+      }
+
       try {
         await this.storage.delete(key);
       } catch {
-        failures.push(key);
+        has_failures = true;
       }
     }
 
-    if (failures.length > 0) {
+    if (has_failures) {
       return {
         code: 'STORAGE_ERROR',
-        message: `Failed to delete stored file(s): ${failures.join(', ')}`,
+        message: 'Failed to delete one or more stored files',
       };
     }
 
@@ -442,12 +494,44 @@ function validate_mimetype(mimetype: string): ApiResponse['error'] | null {
   return null;
 }
 
-/** Basic magic-byte check for common formats; rejects obvious mismatches. */
+/** Validate file content signatures/sanity. Never trust client MIME type alone. */
 function validate_magic_bytes(buffer: Buffer, mimetype: string): ApiResponse['error'] | null {
+  if (mimetype === 'image/webp') {
+    return is_riff_type(buffer, 'WEBP')
+      ? null
+      : invalid_file_type_error();
+  }
+
+  if (mimetype === 'audio/wav') {
+    return is_riff_type(buffer, 'WAVE')
+      ? null
+      : invalid_file_type_error();
+  }
+
+  if (mimetype === 'image/avif') {
+    return is_avif_buffer(buffer) ? null : invalid_file_type_error();
+  }
+
+  if (mimetype === 'video/mp4' || mimetype === 'video/quicktime') {
+    return is_iso_media_type(buffer, mimetype) ? null : invalid_file_type_error();
+  }
+
+  if (mimetype === 'audio/mpeg') {
+    return is_mp3_buffer(buffer) ? null : invalid_file_type_error();
+  }
+
+  if (mimetype === 'image/svg+xml') {
+    return is_probable_svg(buffer) ? null : invalid_file_type_error();
+  }
+
+  if (is_text_like_mimetype(mimetype)) {
+    return is_probable_text(buffer) ? null : invalid_file_type_error();
+  }
+
   const signature = MAGIC_SIGNATURES.find((entry) => entry.mimetype === mimetype);
   if (!signature) {
-    // No signature rule for this type; allow through allowlist + size checks.
-    return null;
+    // Unknown signature for an allowlisted type; reject to avoid trusting MIME alone.
+    return invalid_file_type_error();
   }
 
   const offset = signature.offset ?? 0;
@@ -456,21 +540,191 @@ function validate_magic_bytes(buffer: Buffer, mimetype: string): ApiResponse['er
   }
 
   const matches = signature.bytes.every((byte, index) => buffer[offset + index] === byte);
-  if (!matches) {
-    // Special case: WEBP files are RIFF containers; verify RIFF header too.
-    if (mimetype === 'image/webp') {
-      const riff = buffer.length >= 4 && buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46;
-      const webp = buffer.length >= 12 && buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50;
-      if (riff && webp) return null;
-    }
+  return matches ? null : invalid_file_type_error();
+}
 
+/** Additional content checks for formats that need structural/safety validation. */
+function validate_file_content(buffer: Buffer, mimetype: string): ApiResponse['error'] | null {
+  if (mimetype === 'image/svg+xml') {
+    if (!is_safe_svg(buffer)) {
+      return {
+        code: 'INVALID_FILE_TYPE',
+        message: 'SVG content contains disallowed active markup',
+      };
+    }
+  }
+
+  if (mimetype === 'application/json') {
+    const text = buffer.toString('utf8');
+    try {
+      JSON.parse(text);
+    } catch {
+      return { code: 'INVALID_FILE_TYPE', message: 'JSON file content is invalid' };
+    }
+  }
+
+  return null;
+}
+
+/** Enforce maximum image dimensions and pixel count to reduce decompression-bomb risk. */
+function validate_image_dimensions(
+  width: number | undefined,
+  height: number | undefined,
+): ApiResponse['error'] | null {
+  if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return { code: 'INVALID_IMAGE', message: 'Image dimensions could not be determined' };
+  }
+
+  if (width <= 0 || height <= 0) {
+    return { code: 'INVALID_IMAGE', message: 'Image dimensions are invalid' };
+  }
+
+  if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
     return {
-      code: 'INVALID_FILE_TYPE',
-      message: 'File content does not match declared MIME type',
+      code: 'INVALID_IMAGE',
+      message: `Image dimensions exceed maximum allowed size of ${MAX_IMAGE_DIMENSION}px`,
+    };
+  }
+
+  if (width * height > MAX_IMAGE_PIXELS) {
+    return {
+      code: 'INVALID_IMAGE',
+      message: 'Image pixel count exceeds maximum allowed limit',
     };
   }
 
   return null;
+}
+
+/** Ensure storage keys stay within the media scope and are path-safe. */
+function assert_media_storage_key(key: string): ApiResponse['error'] | null {
+  const normalized = normalize_media_storage_key(key);
+  if (!normalized) {
+    return { code: 'INVALID_FILE', message: 'Invalid storage key' };
+  }
+  return null;
+}
+
+function normalize_media_storage_key(key: string): string | null {
+  const trimmed = key.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return null;
+  if (trimmed.includes('\0') || trimmed.includes('\\')) return null;
+  if (trimmed.startsWith('/') || trimmed.startsWith('../') || trimmed.includes('/../')) return null;
+
+  const segments = trimmed.split('/');
+  if (segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')) {
+    return null;
+  }
+  if (segments[0] !== MEDIA_STORAGE_KEY_PREFIX.slice(0, -1)) return null;
+  if (!/^[a-zA-Z0-9._/-]+$/.test(trimmed)) return null;
+
+  return trimmed;
+}
+
+function invalid_file_type_error(): ApiResponse['error'] {
+  return {
+    code: 'INVALID_FILE_TYPE',
+    message: 'File content does not match declared MIME type',
+  };
+}
+
+function is_riff_type(buffer: Buffer, expected_form: 'WEBP' | 'WAVE'): boolean {
+  if (buffer.length < 12) return false;
+  const riff = buffer.toString('ascii', 0, 4) === 'RIFF';
+  const form = buffer.toString('ascii', 8, 12) === expected_form;
+  return riff && form;
+}
+
+function is_iso_media_type(buffer: Buffer, mimetype: 'video/mp4' | 'video/quicktime'): boolean {
+  if (buffer.length < 12) return false;
+  const box_type = buffer.toString('ascii', 4, 8);
+  if (box_type !== 'ftyp') return false;
+  const brand = buffer.toString('ascii', 8, 12).toLowerCase();
+
+  if (mimetype === 'video/quicktime') {
+    return brand === 'qt  ' || brand.startsWith('qt');
+  }
+
+  // Common MP4/ISOBMFF brands. Keep permissive enough for valid mp4 variants.
+  const mp4_brands = new Set(['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'mmp4', 'msnv', 'avc1', 'dash']);
+  return mp4_brands.has(brand) || brand.startsWith('mp4');
+}
+
+function is_avif_buffer(buffer: Buffer): boolean {
+  if (buffer.length < 12) return false;
+  const box_type = buffer.toString('ascii', 4, 8);
+  if (box_type !== 'ftyp') return false;
+  const brand = buffer.toString('ascii', 8, 12).toLowerCase();
+  const allowed_brands = new Set(['avif', 'avis', 'mif1', 'msf1']);
+  if (allowed_brands.has(brand)) return true;
+
+  // Some AVIF files include compatible brands later in ftyp box.
+  const ftyp_size = buffer.readUInt32BE(0);
+  const scan_end = Math.min(buffer.length, ftyp_size > 16 ? ftyp_size : 64);
+  const header = buffer.toString('latin1', 0, scan_end).toLowerCase();
+  return header.includes('avif') || header.includes('avis');
+}
+
+function is_mp3_buffer(buffer: Buffer): boolean {
+  if (buffer.length < 3) return false;
+  // ID3v2 tag header
+  if (buffer[0] === 0x49 && buffer[1] === 0x44 && buffer[2] === 0x33) return true;
+  // MPEG audio frame sync: 11 bits set + MPEG audio layer/version bits.
+  if (buffer.length < 2) return false;
+  const first = buffer[0];
+  const second = buffer[1];
+  if (first === undefined || second === undefined) return false;
+  return first === 0xff && (second & 0xe0) === 0xe0 && (second & 0x18) !== 0x08;
+}
+
+function is_text_like_mimetype(mimetype: string): boolean {
+  return (
+    mimetype === 'text/plain' ||
+    mimetype === 'text/csv' ||
+    mimetype === 'text/markdown' ||
+    mimetype === 'application/json'
+  );
+}
+
+function is_probable_text(buffer: Buffer): boolean {
+  if (buffer.length === 0) return false;
+  // Reject NUL bytes and excessive control chars in text formats.
+  let control_count = 0;
+  for (let index = 0; index < buffer.length; index += 1) {
+    const byte = buffer[index];
+    if (byte === undefined) continue;
+    if (byte === 0) return false;
+    const is_allowed_control = byte === 9 || byte === 10 || byte === 13;
+    const is_control = byte < 32 && !is_allowed_control;
+    if (is_control) control_count += 1;
+  }
+  return control_count / buffer.length < 0.02;
+}
+
+function is_probable_svg(buffer: Buffer): boolean {
+  if (!is_probable_text(buffer)) return false;
+  const head = buffer.subarray(0, 1024).toString('utf8').trim().toLowerCase();
+  return head.includes('<svg') || (head.startsWith('<?xml') && head.includes('<svg'));
+}
+
+function is_safe_svg(buffer: Buffer): boolean {
+  if (!is_probable_svg(buffer)) return false;
+  const content = buffer.toString('utf8').toLowerCase();
+
+  // Disallow active/dangerous SVG constructs.
+  const disallowed_patterns: RegExp[] = [
+    /<script[\s>]/i,
+    /<foreignobject[\s>]/i,
+    /\son[a-z]+\s*=/i, // event handlers
+    /javascript:/i,
+    /data:text\/html/i,
+    /<iframe[\s>]/i,
+    /<object[\s>]/i,
+    /<embed[\s>]/i,
+    /<link[\s>]/i,
+  ];
+
+  return !disallowed_patterns.some((pattern) => pattern.test(content));
 }
 
 function sanitize_filename(filename: string): string {
@@ -556,7 +810,7 @@ function create_variant_storage_key(original_storage_key: string, variant_name: 
   return `${base}-${variant_name}${extension}`;
 }
 
-/** Collect unique storage keys for original media + variants. */
+/** Collect unique, media-scoped storage keys for original media + variants. */
 function collect_media_storage_keys(
   storage_key: string | null,
   url: string,
@@ -564,11 +818,12 @@ function collect_media_storage_keys(
 ): string[] {
   const keys = new Set<string>();
   const original_key = storage_key ?? extract_storage_key_from_url(url);
-  if (original_key) keys.add(original_key);
+  const normalized_original = original_key ? normalize_media_storage_key(original_key) : null;
+  if (normalized_original) keys.add(normalized_original);
 
   for (const variant of variants) {
-    const normalized = variant.key.trim();
-    if (normalized.length > 0) keys.add(normalized);
+    const normalized = normalize_media_storage_key(variant.key);
+    if (normalized) keys.add(normalized);
   }
 
   return [...keys];
@@ -583,7 +838,8 @@ function extract_storage_key_from_url(url: string): string | null {
     const index = pathname.indexOf(uploads_prefix);
     if (index >= 0) {
       const key = pathname.slice(index + uploads_prefix.length).replace(/^\/+/, '');
-      return key.length > 0 ? key : null;
+      const normalized = normalize_media_storage_key(key);
+      return normalized;
     }
     return null;
   } catch {
@@ -591,9 +847,4 @@ function extract_storage_key_from_url(url: string): string | null {
   }
 }
 
-function get_error_message(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-  return fallback;
-}
+

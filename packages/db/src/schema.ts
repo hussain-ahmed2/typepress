@@ -1,8 +1,8 @@
 /**
- * Drizzle schema — source of truth for database tables.
+ * Drizzle schema — source of truth for PostgreSQL tables.
  *
- * Mirrors the previous Prisma schema to preserve existing data shape.
- * Uses snake_case column names and preserves enum values for compatibility.
+ * Defines tables, relations, enums, and inferred types used by Drizzle ORM/Kit.
+ * Uses snake_case column names and stable enum values for compatibility.
  */
 import {
   boolean,
@@ -21,7 +21,7 @@ export const content_status_enum = pgEnum('ContentStatus', ['DRAFT', 'PUBLISHED'
 export const comment_status_enum = pgEnum('CommentStatus', ['PENDING', 'APPROVED', 'SPAM', 'TRASH']);
 export const auth_token_type_enum = pgEnum('AuthTokenType', ['PASSWORD_RESET', 'EMAIL_VERIFICATION']);
 
-/** App-level enum constants for compatibility with existing Prisma-era imports. */
+/** App-level enum constants for typed status/type fields stored as text in PostgreSQL. */
 export const UserRole = {
   ADMIN: 'ADMIN',
   EDITOR: 'EDITOR',

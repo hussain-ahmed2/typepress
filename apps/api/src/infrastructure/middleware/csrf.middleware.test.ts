@@ -223,6 +223,33 @@ describe('require_csrf', () => {
     expect(response.statusCode).toBe(200);
   });
 
+  it('fails closed in production when origin check is active but no trusted origins are configured', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.CSRF_ORIGIN_CHECK = 'true';
+    delete process.env.ADMIN_URL;
+    delete process.env.CSRF_TRUSTED_ORIGINS;
+
+    const csrf_response = await app.inject({ method: 'GET', url: '/api/auth/csrf' });
+    const cookie_header = get_cookie_header(csrf_response);
+    const csrf_token = csrf_response.json().data.csrf_token as string;
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/content',
+      headers: {
+        cookie: cookie_header,
+        'x-csrf-token': csrf_token,
+        origin: 'https://evil.example.com',
+      },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toEqual({
+      success: false,
+      error: { code: 'CSRF_ORIGIN_INVALID', message: 'Invalid request origin' },
+    });
+  });
+
   it('can be disabled by CSRF_PROTECTION=false', async () => {
     process.env.CSRF_PROTECTION = 'false';
 

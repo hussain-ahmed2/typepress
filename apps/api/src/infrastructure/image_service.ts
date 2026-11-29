@@ -54,12 +54,15 @@ export const IMAGE_VARIANT_SPECS: readonly ImageVariantSpec[] = [
   { name: 'large', width: 1280, height: 1280, fit: 'inside' },
 ] as const;
 
+/** Hard cap for Sharp input pixels to mitigate decompression bombs. */
+const SHARP_LIMIT_INPUT_PIXELS = 80_000_000;
+
 export class ImageService {
   /**
    * Resize an image buffer to specified dimensions.
    */
   async resize(buffer: Buffer, options: ImageTransformOptions): Promise<Buffer> {
-    let pipeline = sharp(buffer);
+    let pipeline = sharp(buffer, { limitInputPixels: SHARP_LIMIT_INPUT_PIXELS });
 
     if (options.width || options.height) {
       pipeline = pipeline.resize({
@@ -90,7 +93,7 @@ export class ImageService {
     const variants: GeneratedImageVariant[] = [];
 
     for (const spec of specs) {
-      const { data, info } = await sharp(buffer, { failOn: 'none' })
+      const { data, info } = await sharp(buffer, { failOn: 'none', limitInputPixels: SHARP_LIMIT_INPUT_PIXELS })
         .rotate()
         .resize({
           width: spec.width,
@@ -119,7 +122,7 @@ export class ImageService {
    * Apply a filter to an image.
    */
   async apply_filter(buffer: Buffer, filter: 'grayscale' | 'sepia' | 'blur' | 'sharpen'): Promise<Buffer> {
-    let pipeline = sharp(buffer);
+    let pipeline = sharp(buffer, { limitInputPixels: SHARP_LIMIT_INPUT_PIXELS });
 
     switch (filter) {
       case 'grayscale':
@@ -143,7 +146,7 @@ export class ImageService {
    * Crop an image to specified dimensions.
    */
   async crop(buffer: Buffer, width: number, height: number): Promise<Buffer> {
-    return sharp(buffer)
+    return sharp(buffer, { limitInputPixels: SHARP_LIMIT_INPUT_PIXELS })
       .extract({
         width,
         height,
@@ -157,7 +160,7 @@ export class ImageService {
    * Convert image format.
    */
   async convert(buffer: Buffer, format: 'jpeg' | 'png' | 'webp' | 'avif', quality = 80): Promise<Buffer> {
-    return sharp(buffer)
+    return sharp(buffer, { limitInputPixels: SHARP_LIMIT_INPUT_PIXELS })
       .toFormat(format, { quality })
       .toBuffer();
   }
@@ -166,7 +169,7 @@ export class ImageService {
    * Get image metadata (dimensions, format, size, etc.).
    */
   async get_metadata(buffer: Buffer) {
-    return sharp(buffer).metadata();
+    return sharp(buffer, { limitInputPixels: SHARP_LIMIT_INPUT_PIXELS }).metadata();
   }
 
   /**
@@ -177,7 +180,7 @@ export class ImageService {
    * - Returns normalized buffer and metadata for validation/auditing.
    */
   async process_upload_image(buffer: Buffer, max_dimension = 4096): Promise<ProcessedImageUpload> {
-    const pipeline = sharp(buffer, { failOn: 'none' }).rotate();
+    const pipeline = sharp(buffer, { failOn: 'none', limitInputPixels: SHARP_LIMIT_INPUT_PIXELS }).rotate();
     const metadata = await pipeline.metadata();
 
     // Resize only when image exceeds max bounds; preserve aspect ratio and avoid enlarging.
@@ -186,7 +189,7 @@ export class ImageService {
     const should_resize = width > max_dimension || height > max_dimension;
 
     const normalized_pipeline = should_resize
-      ? sharp(buffer, { failOn: 'none' })
+      ? sharp(buffer, { failOn: 'none', limitInputPixels: SHARP_LIMIT_INPUT_PIXELS })
           .rotate()
           .resize({
             width: max_dimension,
@@ -194,7 +197,7 @@ export class ImageService {
             fit: 'inside',
             withoutEnlargement: true,
           })
-      : sharp(buffer, { failOn: 'none' }).rotate();
+      : sharp(buffer, { failOn: 'none', limitInputPixels: SHARP_LIMIT_INPUT_PIXELS }).rotate();
 
     const { data, info } = await normalized_pipeline.toBuffer({ resolveWithObject: true });
 

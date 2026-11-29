@@ -1,8 +1,9 @@
 /**
  * GraphQL abuse-control limits.
  *
- * Enforces query depth and complexity ceilings to reduce expensive nested queries.
- * Implemented as lightweight GraphQL validation rules (no extra dependencies).
+ * Enforces query depth, complexity, alias, and field-count ceilings to reduce
+ * expensive or abusive GraphQL operations. Implemented as lightweight GraphQL
+ * validation rules (no extra dependencies).
  */
 import {
   GraphQLError,
@@ -22,6 +23,15 @@ export const MAX_QUERY_DEPTH = 10;
 
 /** Maximum allowed query complexity/cost score. */
 export const MAX_QUERY_COMPLEXITY = 300;
+
+/** Maximum allowed aliases in a single operation to prevent alias-amplification abuse. */
+export const MAX_QUERY_ALIASES = 30;
+
+/** Maximum allowed field selections in a single operation to cap resolver fan-out. */
+export const MAX_QUERY_FIELDS = 200;
+
+/** Maximum allowed GraphQL operation body size in bytes (defense-in-depth with route bodyLimit). */
+export const MAX_GRAPHQL_BODY_BYTES = 100_000;
 
 /** Default multiplier when a list argument is present but cannot be parsed safely. */
 const DEFAULT_LIST_MULTIPLIER = 10;
@@ -200,6 +210,110 @@ export function create_complexity_limit_rule(options: ComplexityOptions): Valida
               {
                 nodes: [node as ASTNode],
                 extensions: { code: 'QUERY_TOO_COMPLEX', http: { status: 400 } },
+              },
+            ),
+          );
+        }
+      },
+    };
+  };
+}
+
+interface AliasLimitOptions {
+  /** Maximum allowed aliases per operation. */
+  max_aliases: number;
+}
+
+interface FieldCountLimitOptions {
+  /** Maximum allowed field selections per operation. */
+  max_fields: number;
+}
+
+function count_selection_metrics(
+  node: OperationDefinitionNode | FieldNode | InlineFragmentNode | FragmentDefinitionNode,
+  fragments: Map<string, FragmentDefinitionNode>,
+  seen_fragments: Set<string>,
+): { aliases: number; fields: number } {
+  if (!node.selectionSet) return { aliases: 0, fields: 0 };
+
+  let aliases = 0;
+  let fields = 0;
+  for (const selection of node.selectionSet.selections) {
+    if (selection.kind === Kind.FIELD) {
+      fields += 1;
+      if (selection.alias) aliases += 1;
+      const child = count_selection_metrics(selection, fragments, seen_fragments);
+      aliases += child.aliases;
+      fields += child.fields;
+    } else if (selection.kind === Kind.INLINE_FRAGMENT) {
+      const child = count_selection_metrics(selection, fragments, seen_fragments);
+      aliases += child.aliases;
+      fields += child.fields;
+    } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
+      const child = fragment_spread_metrics(selection, fragments, seen_fragments);
+      aliases += child.aliases;
+      fields += child.fields;
+    }
+  }
+
+  return { aliases, fields };
+}
+
+function fragment_spread_metrics(
+  spread: FragmentSpreadNode,
+  fragments: Map<string, FragmentDefinitionNode>,
+  seen_fragments: Set<string>,
+): { aliases: number; fields: number } {
+  const name = spread.name.value;
+  if (seen_fragments.has(name)) return { aliases: 0, fields: 0 };
+  const fragment = fragments.get(name);
+  if (!fragment) return { aliases: 0, fields: 0 };
+
+  seen_fragments.add(name);
+  const metrics = count_selection_metrics(fragment, fragments, seen_fragments);
+  seen_fragments.delete(name);
+  return metrics;
+}
+
+/** Validation rule rejecting operations with excessive aliases (alias amplification abuse). */
+export function create_alias_limit_rule(options: AliasLimitOptions): ValidationRule {
+  return function alias_limit_rule(context: ValidationContext) {
+    const fragments = get_named_fragments(context);
+    return {
+      OperationDefinition(node: OperationDefinitionNode): void {
+        if (is_introspection_only_operation(node)) return;
+        const { aliases } = count_selection_metrics(node, fragments, new Set());
+        if (aliases > options.max_aliases) {
+          context.reportError(
+            new GraphQLError(
+              `Query alias count ${aliases} exceeds maximum allowed aliases ${options.max_aliases}.`,
+              {
+                nodes: [node as ASTNode],
+                extensions: { code: 'QUERY_TOO_MANY_ALIASES', http: { status: 400 } },
+              },
+            ),
+          );
+        }
+      },
+    };
+  };
+}
+
+/** Validation rule rejecting operations with excessive field selections. */
+export function create_field_count_limit_rule(options: FieldCountLimitOptions): ValidationRule {
+  return function field_count_limit_rule(context: ValidationContext) {
+    const fragments = get_named_fragments(context);
+    return {
+      OperationDefinition(node: OperationDefinitionNode): void {
+        if (is_introspection_only_operation(node)) return;
+        const { fields } = count_selection_metrics(node, fragments, new Set());
+        if (fields > options.max_fields) {
+          context.reportError(
+            new GraphQLError(
+              `Query field count ${fields} exceeds maximum allowed fields ${options.max_fields}.`,
+              {
+                nodes: [node as ASTNode],
+                extensions: { code: 'QUERY_TOO_MANY_FIELDS', http: { status: 400 } },
               },
             ),
           );

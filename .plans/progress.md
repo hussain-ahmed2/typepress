@@ -152,15 +152,21 @@
   - `pnpm test:run` ✅ (28 passed / 2 skipped, 234 passed / 21 skipped)
   - `pnpm lint` ✅ (13/13 tasks successful)
 
+### 2026-11-29 — System-wide OWASP/security hardening + Drizzle cleanup (parallel agents + reconciliation)
+- **API platform security**: Helmet/security headers, restrictive API CSP, HSTS in prod, strict CORS/origin/config validation, CSRF fail-closed hardening in prod, explicit 1MiB body limit, auth rate-limit defaults, Fastify/logger/error redaction, targeted security tests.
+- **Media/upload hardening**: magic-byte/content validation, SVG active-content rejection, image dimension/pixel limits, filename/key traversal and `media/` scope enforcement, safer storage/error handling, targeted tests.
+- **GraphQL/socket hardening**: alias/field-count limits, GraphQL body limit, prod error masking, resolver authz/data redaction/clamping improvements, Socket.IO `maxHttpBufferSize`, per-IP connection throttling, payload/rate-limit hardening, targeted tests.
+- **Drizzle cleanup**: removed `db as prisma` compat alias, updated DB/docs/comments/scripts, added `db:push`; no Prisma imports from `@typepress/db` remain (stale Prisma entries remain only in lockfile metadata).
+- **Reconciliation**: fixed `security.test.ts` env/module-load robustness; full verification green.
+
 ## Verification Log
-- `pnpm install` ✅ (lockfile up to date)
 - `pnpm build` ✅ (33/33 tasks successful)
-- `pnpm test:run` ✅ (28 passed / 2 skipped, 234 passed / 21 skipped; env-gated e2e)
+- `pnpm test:run` ✅ (32 passed / 2 skipped, 270 passed / 21 skipped; env-gated e2e)
 - `pnpm lint` ✅ (13/13 tasks successful)
 
 ## Remaining Next Steps
-1. **Drizzle migration cleanup**: remove temporary `prisma` compat alias after all consumers migrated; consolidate Drizzle migration generation/apply strategy (drizzle-kit generate/migrate) and document CI/DB env workflow; prune stale lockfile prisma entries on next dependency refresh.
-2. **System-wide OWASP pass**: security headers/CSP, cookie/CSRF/origin checks across all state-changing routes, upload magic-byte/path traversal/SSRF guards, GraphQL depth/complexity limits hardening, socket payload/rate-limit audit, log redaction, dependency audit/updates, regression tests.
-3. **Auth follow-ups**: Redis-backed/distributed lockout and token-send throttling, apply/persist auth+media+plugin Drizzle migrations in DB env, fully non-enumerating registration flow if product allows.
+1. **Drizzle/DB workflow**: consolidate Drizzle migration generate/apply/CI strategy; prune stale Prisma lockfile metadata on next dependency refresh; confirm prod/dev env docs for `db:generate/migrate/push`.
+2. **OWASP follow-ups**: multi-origin CORS/trusted-origin alignment if needed, Redis/shared-store rate limiting for multi-instance, GraphQL parser token cap/cost-model refinement, socket capability revalidation for long-lived sessions, dependency audit/updates.
+3. **Auth/DB operations**: Redis-backed/distributed lockout and token-send throttling, apply/persist pending Drizzle migrations in DB env, fully non-enumerating registration flow if product allows.
 4. **P1 product gaps**: plugin hot reload/unload polish, custom content types/fields, workflows/i18n/webhooks, SEO/ISR revalidation hooks, block editor/content integration polish.
-5. **Quality/ship**: integration/E2E coverage for new auth/content/plugin/media flows, Dockerfiles/observability, CI quality gates, migration apply strategy.
+5. **Quality/ship**: integration/E2E coverage for new auth/content/plugin/media/security flows, Dockerfiles/observability, CI quality gates, production config/docs hardening.

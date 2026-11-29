@@ -40,13 +40,48 @@ import { email_service } from './infrastructure/email_service';
 import { attach_session_user, require_auth, require_capability, require_csrf, validate_body } from './infrastructure/middleware';
 import { resolve_local_storage_path } from './infrastructure/storage';
 
+const SENSITIVE_LOG_PATHS = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'req.headers["x-csrf-token"]',
+  'req.headers["set-cookie"]',
+  'req.body.password',
+  'req.body.currentPassword',
+  'req.body.newPassword',
+  'req.body.token',
+  'req.body.refreshToken',
+  'req.body.secret',
+  'req.body.apiKey',
+  'req.body.sessionId',
+  'reply.headers["set-cookie"]',
+];
+
+/** Resolve allowed CORS origins from validated config. Never allow wildcard in production. */
+function get_cors_origin(): string {
+  if (config.ADMIN_URL.trim() === '*') {
+    throw new Error('ADMIN_URL cannot be "*" for CORS');
+  }
+  return config.ADMIN_URL;
+}
+
 export async function create_server() {
-  const app = Fastify({ logger: true });
+  const app = Fastify({
+    logger: {
+      level: config.NODE_ENV === 'production' ? 'info' : 'debug',
+      redact: {
+        paths: SENSITIVE_LOG_PATHS,
+        censor: '[REDACTED]',
+      },
+    },
+    bodyLimit: 1024 * 1024, // 1 MiB default; route-specific multipart limits handle uploads
+    trustProxy: config.NODE_ENV === 'production',
+  });
 
   // --- Infrastructure ---
   await app.register(cors, {
-    origin: config.ADMIN_URL,
+    origin: get_cors_origin(),
     credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   });
 
   await app.register(cookie);

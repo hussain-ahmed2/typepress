@@ -15,6 +15,10 @@ const tables = vi.hoisted(() => ({
   menu_items: { __table: 'menu_items' } as const,
 }));
 
+const search_spy = vi.hoisted(() =>
+  vi.fn(async (..._args: unknown[]) => ({ success: true, data: [] as unknown[] })),
+);
+
 vi.mock('@typepress/db', () => ({
   db: {
     select: vi.fn(),
@@ -43,8 +47,8 @@ vi.mock('drizzle-orm', () => ({
 
 vi.mock('../features/search/search.service', () => ({
   SearchService: class {
-    async search() {
-      return { success: true, data: [] };
+    search(...args: unknown[]) {
+      return search_spy(...args);
     }
   },
 }));
@@ -173,6 +177,12 @@ describe('GraphQL resolvers authz', () => {
     expect(JSON.stringify(where_arg)).toContain('PUBLISHED');
   });
 
+  it('rejects anonymous contents query requesting non-published status', async () => {
+    await expect(
+      resolvers.Query.contents(null, { status: 'DRAFT' }, context(null)),
+    ).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+  });
+
   it('rejects createContent when publishing without content:publish', async () => {
     // require_actor
     mock_db.select.mockReturnValueOnce(make_select_chain([{ capabilities: ['content:create'] }]));
@@ -196,7 +206,10 @@ describe('GraphQL resolvers authz', () => {
     mock_db.select.mockReturnValueOnce(make_select_chain([{ capabilities: ['content:edit:own'] }]));
     // require_content_edit: ownership lookup
     mock_db.select.mockReturnValueOnce(make_select_chain([{ author_id: 'user-1' }]));
-    mock_db.update.mockReturnValueOnce(make_mutation_chain([{ id: 'c1', title: 'Updated' }]));
+    mock_db.update.mockReturnValueOnce(make_mutation_chain([{ id: 'c1', title: 'Updated', author_id: 'user-1' }]));
+    // attach_content_relations: authors, taxonomy relations
+    mock_db.select.mockReturnValueOnce(make_select_chain([{ id: 'user-1', name: 'User' }]));
+    mock_db.select.mockReturnValueOnce(make_select_chain([]));
 
     const result = await resolvers.Mutation.updateContent(
       null,
@@ -244,7 +257,10 @@ describe('GraphQL resolvers authz', () => {
     mock_db.select.mockReturnValueOnce(
       make_select_chain([{ capabilities: ['content:edit:any', 'content:publish'] }]),
     );
-    mock_db.update.mockReturnValueOnce(make_mutation_chain([{ id: 'c1', status: 'PUBLISHED' }]));
+    mock_db.update.mockReturnValueOnce(make_mutation_chain([{ id: 'c1', status: 'PUBLISHED', author_id: 'admin-1' }]));
+    // attach_content_relations: authors, taxonomy relations
+    mock_db.select.mockReturnValueOnce(make_select_chain([{ id: 'admin-1', name: 'Admin' }]));
+    mock_db.select.mockReturnValueOnce(make_select_chain([]));
 
     const result = await resolvers.Mutation.updateContent(
       null,
@@ -284,5 +300,42 @@ describe('GraphQL resolvers authz', () => {
     const update_chain = mock_db.update.mock.results[0]!.value as Record<string, ReturnType<typeof vi.fn>>;
     expect(update_chain.set!).toHaveBeenCalledWith({ status: 'TRASH' });
     expect(result).toBe(true);
+  });
+
+  it('redacts User.email for anonymous viewers', async () => {
+    const email = await resolvers.User.email({ id: 'u2', email: 'secret@example.com' }, context(null));
+    expect(email).toBe('');
+  });
+
+  it('allows User.email for self', async () => {
+    const email = await resolvers.User.email({ id: 'user-1', email: 'me@example.com' }, context('user-1'));
+    expect(email).toBe('me@example.com');
+  });
+
+  it('allows User.email for users:manage', async () => {
+    mock_db.select.mockReturnValueOnce(make_select_chain([{ capabilities: ['users:manage'] }]));
+    const email = await resolvers.User.email({ id: 'u2', email: 'secret@example.com' }, context('admin-1'));
+    expect(email).toBe('secret@example.com');
+  });
+
+  it('redacts User.email for authenticated non-privileged viewer', async () => {
+    mock_db.select.mockReturnValueOnce(make_select_chain([{ capabilities: ['content:create'] }]));
+    const email = await resolvers.User.email({ id: 'u2', email: 'secret@example.com' }, context('user-1'));
+    expect(email).toBe('');
+  });
+
+  it('clamps search limit and trims query length', async () => {
+    await resolvers.Query.search(
+      null,
+      { query: `  ${'a'.repeat(250)}  `, type: 'post', limit: 9999 },
+    );
+
+    expect(search_spy).toHaveBeenCalledWith('a'.repeat(200), 'post', 1, 50);
+  });
+
+  it('returns empty search results for blank query without calling service', async () => {
+    const result = await resolvers.Query.search(null, { query: '   ' });
+    expect(result).toEqual([]);
+    expect(search_spy).not.toHaveBeenCalled();
   });
 });

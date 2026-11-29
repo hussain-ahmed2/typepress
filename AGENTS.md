@@ -181,7 +181,7 @@ interface FeatureContext {
 ```
 Features CAN import from:
   @typepress/core        (hooks, capabilities, feature contracts)
-  @typepress/db          (Prisma client)
+  @typepress/db          (Drizzle ORM client/schema)
   @typepress/shared-types (type definitions)
   ../../infrastructure/  (shared middleware)
 

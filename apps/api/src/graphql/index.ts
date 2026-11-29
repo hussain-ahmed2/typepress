@@ -17,10 +17,15 @@ import { type_defs } from './schema';
 import { resolvers } from './resolvers';
 import { build_graphql_context, type GraphQLContext } from './context';
 import {
+  MAX_GRAPHQL_BODY_BYTES,
+  MAX_QUERY_ALIASES,
   MAX_QUERY_COMPLEXITY,
   MAX_QUERY_DEPTH,
+  MAX_QUERY_FIELDS,
+  create_alias_limit_rule,
   create_complexity_limit_rule,
   create_depth_limit_rule,
+  create_field_count_limit_rule,
 } from './limits';
 
 interface GraphQLServerContext {
@@ -36,12 +41,14 @@ function disable_introspection_plugin(): Plugin {
   };
 }
 
-/** Enforce query depth/complexity limits to mitigate abusive GraphQL operations. */
+/** Enforce query depth/complexity/alias/field-count limits to mitigate abusive GraphQL operations. */
 function abuse_limits_plugin(): Plugin {
   return {
     onValidate({ addValidationRule }) {
       addValidationRule(create_depth_limit_rule({ max_depth: MAX_QUERY_DEPTH }));
       addValidationRule(create_complexity_limit_rule({ max_complexity: MAX_QUERY_COMPLEXITY }));
+      addValidationRule(create_alias_limit_rule({ max_aliases: MAX_QUERY_ALIASES }));
+      addValidationRule(create_field_count_limit_rule({ max_fields: MAX_QUERY_FIELDS }));
     },
   };
 }
@@ -58,31 +65,41 @@ export async function register_graphql(app: FastifyInstance): Promise<void> {
   const yoga = createYoga<GraphQLServerContext>({
     schema,
     graphqlEndpoint: '/api/graphql',
+    // Disable landing page and GraphiQL in production to reduce attack surface.
     landingPage: !is_production,
     graphiql: !is_production,
+    // Mask unexpected errors in production; validation/authz GraphQLErrors remain explicit.
+    maskedErrors: is_production,
     plugins,
     context: ({ fastifyRequest, fastifyReply }): GraphQLContext =>
       build_graphql_context(fastifyRequest, fastifyReply),
   });
 
-  // Handle all requests to /api/graphql
-  app.all('/api/graphql', async (request: FastifyRequest, reply: FastifyReply) => {
-    const response = await yoga.handle(
-      new Request(`http://localhost${request.url}`, {
-        method: request.method,
-        headers: request.headers as Record<string, string>,
-        body: request.method !== 'GET' && request.method !== 'HEAD' ? JSON.stringify(request.body) : undefined,
-      }),
-      { fastifyRequest: request, fastifyReply: reply },
-    );
+  // Handle all requests to /api/graphql with explicit body-size limit (defense-in-depth).
+  app.all(
+    '/api/graphql',
+    { bodyLimit: MAX_GRAPHQL_BODY_BYTES },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const response = await yoga.handle(
+        new Request(`http://localhost${request.url}`, {
+          method: request.method,
+          headers: request.headers as Record<string, string>,
+          body:
+            request.method !== 'GET' && request.method !== 'HEAD'
+              ? JSON.stringify(request.body)
+              : undefined,
+        }),
+        { fastifyRequest: request, fastifyReply: reply },
+      );
 
-    const body = await response.text();
-    reply.status(response.status);
-    response.headers.forEach((value: string, key: string) => {
-      reply.header(key, value);
-    });
-    return reply.send(body);
-  });
+      const body = await response.text();
+      reply.status(response.status);
+      response.headers.forEach((value: string, key: string) => {
+        reply.header(key, value);
+      });
+      return reply.send(body);
+    },
+  );
 
   log.info('Registered at /api/graphql');
 }

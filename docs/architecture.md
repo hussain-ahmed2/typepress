@@ -41,7 +41,7 @@ typepress/
 │   └── renderer/      # Next.js public site
 ├── packages/
 │   ├── core/          # HookRegistry, CapabilityChecker, PluginManager
-│   ├── db/            # Prisma schema + migrations
+│   ├── db/            # Drizzle schema + migrations
 │   ├── shared-types/  # TypeScript types
 │   ├── plugin-sdk/    # Plugin development SDK
 │   └── theme-sdk/     # Theme development SDK
@@ -57,7 +57,7 @@ typepress/
 apps/* → packages/* (never the reverse)
 packages/shared-types → no dependencies (leaf node)
 packages/core → packages/shared-types, fastify
-packages/db → @prisma/client
+packages/db → drizzle-orm, pg
 packages/plugin-sdk → packages/core, packages/shared-types
 packages/theme-sdk → packages/shared-types, react
 ```
@@ -180,7 +180,7 @@ Feature Routes (input validation)
     ↓
 Feature Service (business logic)
     ↓
-Prisma (database query)
+Drizzle ORM (database query)
     ↓
 Response (ApiResponse format)
 ```

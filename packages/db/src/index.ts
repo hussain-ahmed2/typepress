@@ -7,7 +7,3 @@
 export { db, pool } from './client';
 export type { Database } from './client';
 export * from './schema';
-
-// Temporary compatibility alias during Prisma -> Drizzle migration.
-// Prefer importing `db` in new/updated code.
-export { db as prisma } from './client';

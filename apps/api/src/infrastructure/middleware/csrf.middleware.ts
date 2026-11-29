@@ -135,8 +135,18 @@ export async function require_csrf(
     const request_origin = get_request_origin(request);
     if (request_origin !== undefined) {
       const trusted_origins = get_trusted_origins();
-      // If no trusted origins are configured, skip origin enforcement rather than lock out.
-      if (trusted_origins.size > 0 && (request_origin === null || !trusted_origins.has(request_origin))) {
+      // Fail closed when origin checking is active but no trusted origins are configured.
+      if (trusted_origins.size === 0) {
+        if (process.env.NODE_ENV === 'production') {
+          return reply.status(403).send({
+            success: false,
+            error: {
+              code: 'CSRF_ORIGIN_INVALID',
+              message: 'Invalid request origin',
+            },
+          });
+        }
+      } else if (request_origin === null || !trusted_origins.has(request_origin)) {
         return reply.status(403).send({
           success: false,
           error: { code: 'CSRF_ORIGIN_INVALID', message: 'Invalid request origin' },

@@ -16,7 +16,7 @@ interface MenuItemRow {
 }
 
 export class MenuService {
-  /** Attach nested children to each menu item, preserving Prisma include shape. */
+  /** Attach nested children to each menu item, preserving the nested menu item shape. */
   private with_children(items: MenuItemRow[]): Array<MenuItemRow & { children: MenuItemRow[] }> {
     const by_parent = new Map<string, MenuItemRow[]>();
     for (const item of items) {

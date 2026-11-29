@@ -2,7 +2,7 @@
  * GraphQL Schema — Type-safe GraphQL API for Typepress.
  *
  * Provides a complete GraphQL API alongside the REST API.
- * Auto-generated from Prisma models with manual resolvers.
+ * Defines GraphQL types and operations backed by Drizzle ORM resolvers.
  */
 export const type_defs = `#graphql
   scalar DateTime

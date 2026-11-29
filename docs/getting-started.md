@@ -48,7 +48,7 @@ SESSION_SECRET="your-secret-key-here-32-chars-min"
 ### 5. Set Up Database
 
 ```bash
-pnpm db:generate    # Generate Prisma client
+pnpm db:generate    # Generate Drizzle migrations (drizzle-kit generate)
 pnpm db:migrate     # Run migrations
 pnpm db:seed        # Create admin user
 ```
@@ -98,7 +98,7 @@ typepress/
 │   └── renderer/      # Next.js public site
 ├── packages/
 │   ├── core/          # Hook registry, capabilities
-│   ├── db/            # Prisma schema + migrations
+│   ├── db/            # Drizzle schema + migrations
 │   ├── shared-types/  # TypeScript types
 │   ├── plugin-sdk/    # Plugin development SDK
 │   └── theme-sdk/     # Theme development SDK
@@ -118,10 +118,10 @@ pnpm build            # Build all apps
 pnpm lint             # Lint all apps
 
 # Database
-pnpm db:generate      # Generate Prisma client
-pnpm db:migrate       # Run migrations
+pnpm db:generate      # Generate Drizzle migrations
+pnpm db:migrate       # Apply Drizzle migrations
 pnpm db:seed          # Seed database
-pnpm db:studio        # Open Prisma Studio
+pnpm db:studio        # Open Drizzle Studio
 
 # Docker
 pnpm docker:up        # Start infrastructure

@@ -15,7 +15,7 @@ import { GraphQLError } from 'graphql';
 import { CapabilityChecker } from '@typepress/core';
 import type { Capability } from '@typepress/shared-types';
 import { SearchService } from '../features/search/search.service';
-import { require_actor, type GraphQLActor, type GraphQLContext } from './context';
+import { get_actor, require_actor, type GraphQLActor, type GraphQLContext } from './context';
 
 const search_service = new SearchService();
 const CONTENT_READ_CAPABILITIES: Capability[] = [
@@ -78,7 +78,7 @@ type UserRow = typeof users.$inferSelect;
 type TaxonomyRow = typeof taxonomies.$inferSelect;
 type ContentTaxonomyRow = typeof taxonomy_relations.$inferSelect & { taxonomy: TaxonomyRow };
 
-/** Content shape returned by GraphQL, matching Prisma include { author, taxonomies.taxonomy }. */
+/** Content shape returned by GraphQL, including nested author and taxonomy relations. */
 interface ContentWithRelations extends ContentRow {
   author: UserRow;
   taxonomies: ContentTaxonomyRow[];
@@ -138,7 +138,21 @@ async function find_content_with_relations(where: SQL): Promise<ContentWithRelat
   return enriched ?? null;
 }
 
+/** Redact user email unless viewer is self or has user-management privileges. */
+async function resolve_user_email(parent: { id: string; email: string }, context: GraphQLContext): Promise<string> {
+  if (context.user_id === parent.id) return parent.email;
+  const actor = await get_actor(context);
+  if (!actor) return '';
+  if (actor.capabilities.has('users:manage') || actor.capabilities.has('settings:manage')) {
+    return parent.email;
+  }
+  return '';
+}
+
 export const resolvers = {
+  User: {
+    email: resolve_user_email,
+  },
   Query: {
     content: async (_parent: unknown, args: { id?: string; slug?: string }, context: GraphQLContext) => {
       const where_clause = args.id
@@ -163,8 +177,10 @@ export const resolvers = {
       args: { type?: string; status?: string; limit?: number; page?: number },
       context: GraphQLContext,
     ) => {
-      const limit = args.limit ?? 20;
-      const page = args.page ?? 1;
+      const requested_limit = args.limit ?? 20;
+      const requested_page = args.page ?? 1;
+      const limit = Math.min(100, Math.max(1, Math.floor(requested_limit)));
+      const page = Math.min(10_000, Math.max(1, Math.floor(requested_page)));
       const skip = (page - 1) * limit;
 
       const conditions: SQL[] = [];
@@ -223,7 +239,7 @@ export const resolvers = {
         .where(inArray(menu_items.menu_id, menu_ids))
         .orderBy(asc(menu_items.order));
 
-      // Build nested children map for Prisma-like shape: items[].children[]
+      // Build nested children map: items[].children[]
       const children_by_parent = new Map<string, Array<typeof menu_items.$inferSelect>>();
       for (const item of all_items) {
         if (!item.parent_id) continue;
@@ -247,7 +263,11 @@ export const resolvers = {
     },
 
     search: async (_parent: unknown, args: { query: string; type?: string; limit?: number }) => {
-      const result = await search_service.search(args.query, args.type, 1, args.limit ?? 20);
+      const query = args.query.trim().slice(0, 200);
+      if (query.length === 0) return [];
+      const limit = Math.min(50, Math.max(1, Math.floor(args.limit ?? 20)));
+      const type = typeof args.type === 'string' && args.type.length > 0 ? args.type.slice(0, 64) : undefined;
+      const result = await search_service.search(query, type, 1, limit);
       return result.data ?? [];
     },
 
@@ -314,18 +334,44 @@ export const resolvers = {
         update_data.meta = args.input.meta as Record<string, unknown>;
       }
 
+      if (Object.keys(update_data).length === 0) {
+        const existing = await find_content_with_relations(eq(contents.id, args.id));
+        if (!existing) {
+          throw new GraphQLError('Content not found', {
+            extensions: { code: 'NOT_FOUND', http: { status: 404 } },
+          });
+        }
+        return existing;
+      }
+
       const [updated] = await db
         .update(contents)
         .set(update_data)
         .where(eq(contents.id, args.id))
         .returning();
 
-      return updated;
+      if (!updated) {
+        throw new GraphQLError('Content not found', {
+          extensions: { code: 'NOT_FOUND', http: { status: 404 } },
+        });
+      }
+
+      const [enriched] = await attach_content_relations([updated]);
+      return enriched ?? updated;
     },
 
     deleteContent: async (_parent: unknown, args: { id: string }, context: GraphQLContext) => {
       await require_content_edit(context, args.id);
-      await db.update(contents).set({ status: 'TRASH' }).where(eq(contents.id, args.id));
+      const [deleted] = await db
+        .update(contents)
+        .set({ status: 'TRASH' })
+        .where(eq(contents.id, args.id))
+        .returning({ id: contents.id });
+      if (!deleted) {
+        throw new GraphQLError('Content not found', {
+          extensions: { code: 'NOT_FOUND', http: { status: 404 } },
+        });
+      }
       return true;
     },
   },

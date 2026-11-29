@@ -129,7 +129,7 @@ await app.register(cors, {
 ### Input Validation
 - [x] Zod schemas on all inputs
 - [x] Request size limits
-- [x] SQL injection prevention (Prisma)
+- [x] SQL injection prevention (Drizzle parameterized queries)
 
 ### Transport Security
 - [x] HTTPS in production
@@ -182,7 +182,7 @@ services:
 
 | Vulnerability | Prevention |
 |---|---|
-| SQL Injection | Prisma parameterized queries |
+| SQL Injection | Drizzle parameterized queries / `sql` tags |
 | XSS | Input validation, CSP headers |
 | CSRF | SameSite cookies, CORS |
 | Brute Force | Rate limiting, account lockout |

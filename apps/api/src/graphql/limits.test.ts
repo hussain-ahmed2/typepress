@@ -8,10 +8,14 @@ import { describe, expect, it } from 'vitest';
 import { buildSchema, parse, specifiedRules, validate } from 'graphql';
 import { type_defs } from './schema';
 import {
+  MAX_QUERY_ALIASES,
   MAX_QUERY_COMPLEXITY,
   MAX_QUERY_DEPTH,
+  MAX_QUERY_FIELDS,
+  create_alias_limit_rule,
   create_complexity_limit_rule,
   create_depth_limit_rule,
+  create_field_count_limit_rule,
 } from './limits';
 
 // buildSchema keeps validation in the same graphql module instance, avoiding dual-realm issues.
@@ -22,6 +26,8 @@ function validate_query(query: string) {
     ...specifiedRules,
     create_depth_limit_rule({ max_depth: MAX_QUERY_DEPTH }),
     create_complexity_limit_rule({ max_complexity: MAX_QUERY_COMPLEXITY }),
+    create_alias_limit_rule({ max_aliases: MAX_QUERY_ALIASES }),
+    create_field_count_limit_rule({ max_fields: MAX_QUERY_FIELDS }),
   ]);
 }
 
@@ -119,5 +125,27 @@ describe('GraphQL abuse limits', () => {
     const errors = validate_query(complex_query);
     expect(errors.length).toBeGreaterThan(0);
     expect(errors[0]?.extensions?.code).toBe('QUERY_TOO_COMPLEX');
+  });
+
+  it('rejects queries exceeding max alias count', () => {
+    const aliases = Array.from({ length: MAX_QUERY_ALIASES + 1 }, (_, i) => `a${i}: health { status }`).join('\n');
+    const query = `query AliasBust { ${aliases} }`;
+
+    const errors = validate_query(query);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0]?.extensions?.code).toBe('QUERY_TOO_MANY_ALIASES');
+  });
+
+  it('rejects queries exceeding max field count', () => {
+    // Use a low limit to avoid alias/introspection-only edge cases in the shared schema.
+    const fields = Array.from({ length: 6 }, () => 'status').join(' ');
+    const query = `query FieldBust { health { ${fields} } }`;
+    const errors = validate(schema, parse(query), [
+      ...specifiedRules,
+      create_field_count_limit_rule({ max_fields: 5 }),
+    ]);
+
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0]?.extensions?.code).toBe('QUERY_TOO_MANY_FIELDS');
   });
 });
