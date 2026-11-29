@@ -13,8 +13,8 @@ pnpm docker:up
 
 # Set up database
 cp .env.example .env
-pnpm db:generate
-pnpm db:migrate
+pnpm db:generate   # Generate SQL migrations from schema (no DB connection required)
+pnpm db:migrate    # Apply migrations (requires running PostgreSQL)
 
 # Start all apps
 pnpm dev

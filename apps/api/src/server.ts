@@ -27,6 +27,7 @@ import { register_hooks } from './infrastructure/hooks_integration';
 import { register_rate_limiting } from './infrastructure/rate_limit';
 import { register_security } from './infrastructure/security';
 import { create_redis_session_store, MemorySessionStore } from './infrastructure/session_store';
+import { MemoryAuthThrottleStore, RedisAuthThrottleStore } from './infrastructure/auth_throttle_store';
 import { load_plugins } from './plugin_loader';
 import { PluginManager } from '@typepress/core';
 import { register_graphql } from './graphql';
@@ -103,6 +104,9 @@ export async function create_server() {
       }
     });
     app.sessionStore = redis_session.store;
+    // Reuse the session Redis connection for auth throttling so lockout/cooldown
+    // state is shared across instances in multi-instance deployments.
+    app.authThrottleStore = new RedisAuthThrottleStore(redis_session.redis);
     await app.register(session, {
       secret: config.SESSION_SECRET,
       cookieName: config.SESSION_COOKIE_NAME,
@@ -118,6 +122,8 @@ export async function create_server() {
     }
     const memory_store = new MemorySessionStore();
     app.sessionStore = memory_store;
+    // In-memory throttle state is process-local; acceptable for dev/test/single-instance.
+    app.authThrottleStore = new MemoryAuthThrottleStore();
     await app.register(session, {
       secret: config.SESSION_SECRET,
       cookieName: config.SESSION_COOKIE_NAME,
@@ -129,7 +135,7 @@ export async function create_server() {
   app.addHook('preHandler', attach_session_user);
   app.addHook('preHandler', require_csrf);
 
-  await register_rate_limiting(app);
+  await register_rate_limiting(app, session_redis);
   await register_security(app);
   register_error_handler(app);
   register_hooks(app);

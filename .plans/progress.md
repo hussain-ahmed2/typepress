@@ -159,14 +159,20 @@
 - **Drizzle cleanup**: removed `db as prisma` compat alias, updated DB/docs/comments/scripts, added `db:push`; no Prisma imports from `@typepress/db` remain (stale Prisma entries remain only in lockfile metadata).
 - **Reconciliation**: fixed `security.test.ts` env/module-load robustness; full verification green.
 
+### 2026-11-29 — Drizzle baseline migrations, Next headers, auth throttle store (parallel agents)
+- **Drizzle migrations/docs**: generated baseline Drizzle migration (`packages/db/drizzle/0000_outstanding_karnak.sql` + meta/journal), documented generate/migrate/push/studio workflow in db config/README/docs/env example.
+- **Next.js security headers**: added typed OWASP-aligned headers/CSP in admin/renderer `next.config.ts` (nosniff, referrer, frame protections, permissions-policy, COOP/CORP/origin-agent-cluster, prod-only HSTS, env-aware CSP).
+- **Auth throttling/distributed readiness**: added `AuthThrottleStore` abstraction with memory + Redis implementations for login lockout/token-send cooldown; wired into auth service/routes/server; `@fastify/rate-limit` uses Redis client when available; targeted tests added.
+- **Verification**: build/test/lint green.
+
 ## Verification Log
 - `pnpm build` ✅ (33/33 tasks successful)
-- `pnpm test:run` ✅ (32 passed / 2 skipped, 270 passed / 21 skipped; env-gated e2e)
+- `pnpm test:run` ✅ (33 passed / 2 skipped, 280 passed / 21 skipped; env-gated e2e)
 - `pnpm lint` ✅ (13/13 tasks successful)
 
 ## Remaining Next Steps
-1. **Drizzle/DB workflow**: consolidate Drizzle migration generate/apply/CI strategy; prune stale Prisma lockfile metadata on next dependency refresh; confirm prod/dev env docs for `db:generate/migrate/push`.
-2. **OWASP follow-ups**: multi-origin CORS/trusted-origin alignment if needed, Redis/shared-store rate limiting for multi-instance, GraphQL parser token cap/cost-model refinement, socket capability revalidation for long-lived sessions, dependency audit/updates.
-3. **Auth/DB operations**: Redis-backed/distributed lockout and token-send throttling, apply/persist pending Drizzle migrations in DB env, fully non-enumerating registration flow if product allows.
+1. **DB operations**: apply Drizzle migrations in real DB env; add CI migration strategy; prune stale Prisma lockfile metadata on dependency refresh.
+2. **OWASP follow-ups**: tighten CSP allowlists with env-driven origins, multi-origin CORS/trusted-origin alignment, GraphQL parser token cap/cost-model refinement, socket capability revalidation for long-lived sessions, dependency audit/updates.
+3. **Auth/product hardening**: fully non-enumerating registration flow if product allows; admin controls/audit for lockouts; integration tests with real Redis.
 4. **P1 product gaps**: plugin hot reload/unload polish, custom content types/fields, workflows/i18n/webhooks, SEO/ISR revalidation hooks, block editor/content integration polish.
-5. **Quality/ship**: integration/E2E coverage for new auth/content/plugin/media/security flows, Dockerfiles/observability, CI quality gates, production config/docs hardening.
+5. **Quality/ship**: integration/E2E coverage for auth/content/plugin/media/security flows, Dockerfiles/observability, CI quality gates, production config/docs hardening.

@@ -48,10 +48,12 @@ SESSION_SECRET="your-secret-key-here-32-chars-min"
 ### 5. Set Up Database
 
 ```bash
-pnpm db:generate    # Generate Drizzle migrations (drizzle-kit generate)
-pnpm db:migrate     # Run migrations
-pnpm db:seed        # Create admin user
+pnpm db:generate    # Generate Drizzle SQL migrations from schema (no DB connection required)
+pnpm db:migrate     # Apply migrations to the database (requires running PostgreSQL)
+pnpm db:seed        # Create admin user (requires running PostgreSQL)
 ```
+
+> **Migration workflow:** `packages/db/src/schema.ts` is the schema source of truth. Use `pnpm db:generate` after schema changes to create SQL migrations in `packages/db/drizzle/`. Commit generated migrations. `pnpm db:migrate` and `pnpm db:push` require a live database connection (`DATABASE_URL`); `pnpm db:generate` does not. Use `pnpm db:push` only for local prototyping when you intentionally want to sync schema without migration files.
 
 ### 6. Start Development
 
@@ -117,9 +119,10 @@ pnpm dev              # Start all apps
 pnpm build            # Build all apps
 pnpm lint             # Lint all apps
 
-# Database
-pnpm db:generate      # Generate Drizzle migrations
-pnpm db:migrate       # Apply Drizzle migrations
+# Database (Drizzle Kit; migrate/push/seed/studio require DATABASE_URL + running PostgreSQL)
+pnpm db:generate      # Generate SQL migrations from schema (no DB connection required)
+pnpm db:migrate       # Apply generated migrations
+pnpm db:push          # Push schema directly to DB (prototyping only; no migration files)
 pnpm db:seed          # Seed database
 pnpm db:studio        # Open Drizzle Studio
 

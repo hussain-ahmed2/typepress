@@ -9,6 +9,7 @@
  */
 import 'fastify';
 import type { Capability } from '@typepress/shared-types';
+import type { AuthThrottleStore } from './infrastructure/auth_throttle_store';
 import type { SessionStore } from './infrastructure/session_store';
 
 declare module 'fastify' {
@@ -24,5 +25,7 @@ declare module 'fastify' {
 
   interface FastifyInstance {
     sessionStore?: SessionStore;
+    /** Shared auth abuse-throttling store (login lockout/token cooldown). */
+    authThrottleStore?: AuthThrottleStore;
   }
 }

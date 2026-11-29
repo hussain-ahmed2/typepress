@@ -8,6 +8,8 @@
  *   - Password complexity validation (defense in depth alongside validators)
  *   - Password reset and email verification tokens are random, hashed at rest, expiring, single-use
  *   - Generic responses for sensitive flows to reduce user enumeration risk
+ *   - Login lockout and token-send cooldown delegated to a pluggable throttle store
+ *     (Redis-backed in multi-instance deployments, in-memory for dev/test)
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hash as hash_argon2, verify as verify_argon2 } from '@node-rs/argon2';
@@ -15,6 +17,11 @@ import bcrypt from 'bcrypt';
 import { and, eq, gt, isNull, ne } from 'drizzle-orm';
 import { auth_tokens, db, users, AuthTokenType } from '@typepress/db';
 import type { ApiResponse, AuthUser } from '@typepress/shared-types';
+import {
+  MemoryAuthThrottleStore,
+  type AuthThrottleStore,
+  type AuthThrottleTokenType,
+} from '../../infrastructure/auth_throttle_store';
 
 /** OWASP Password Storage Cheat Sheet: Argon2id, m=19456 KiB, t=2, p=1. */
 const ARGON2_ALGORITHM_ARGON2ID = 2; // Algorithm.Argon2id
@@ -26,27 +33,13 @@ const ARGON2_OPTIONS = {
   outputLen: 32,
 };
 
-const MAX_LOGIN_ATTEMPTS = 5;
-const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const AUTH_TOKEN_BYTES = 32;
-const RESEND_COOLDOWN_MS = 60 * 1000; // 1 minute per email+type to limit abuse
 
 /** Minimum/maximum password length enforced at service layer for defense in depth. */
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 128;
-
-interface LoginAttempt {
-  email: string;
-  timestamp: number;
-  success: boolean;
-}
-
-interface TokenRequestAttempt {
-  email: string;
-  timestamp: number;
-}
 
 export interface AuthTokenCreationResult {
   raw_token: string;
@@ -64,12 +57,17 @@ function generate_auth_token(): string {
   return randomBytes(AUTH_TOKEN_BYTES).toString('hex');
 }
 
-// In-memory rate limiting for login attempts. Production can move to Redis/shared store.
-const login_attempts = new Map<string, LoginAttempt[]>();
-// In-memory cooldown for token-sending endpoints to reduce email spam/abuse.
-const token_request_attempts = new Map<string, TokenRequestAttempt[]>();
-
 export class AuthService {
+  private readonly throttle_store: AuthThrottleStore;
+
+  /**
+   * @param throttle_store - Pluggable store for lockout/cooldown state.
+   *   Defaults to in-memory for dev/test and single-instance use.
+   */
+  constructor(throttle_store?: AuthThrottleStore) {
+    this.throttle_store = throttle_store ?? new MemoryAuthThrottleStore();
+  }
+
   /** Hash a password using Argon2id with OWASP-aligned parameters. */
   async hash_password(password: string): Promise<string> {
     return hash_argon2(password, ARGON2_OPTIONS);
@@ -112,39 +110,23 @@ export class AuthService {
   }
 
   /** Check if an account is locked due to too many failed login attempts. */
-  is_account_locked(email: string): boolean {
-    const normalized_email = email.toLowerCase();
-    const attempts = login_attempts.get(normalized_email) ?? [];
-    const recent_failures = attempts.filter(
-      (a) => !a.success && Date.now() - a.timestamp < LOCKOUT_DURATION_MS,
-    );
-    return recent_failures.length >= MAX_LOGIN_ATTEMPTS;
+  async is_account_locked(email: string): Promise<boolean> {
+    return this.throttle_store.is_account_locked(email);
   }
 
   /** Record a login attempt (success or failure). */
-  record_login_attempt(email: string, success: boolean): void {
-    const normalized_email = email.toLowerCase();
-    const attempts = login_attempts.get(normalized_email) ?? [];
-    attempts.push({ email: normalized_email, timestamp: Date.now(), success });
-    const one_hour_ago = Date.now() - 60 * 60 * 1000;
-    login_attempts.set(normalized_email, attempts.filter((a) => a.timestamp > one_hour_ago));
+  async record_login_attempt(email: string, success: boolean): Promise<void> {
+    await this.throttle_store.record_login_attempt(email, success);
   }
 
   /** Simple cooldown check for token-sending requests to limit abuse. */
-  is_token_request_throttled(email: string, type: AuthTokenType): boolean {
-    const key = `${type}:${email.toLowerCase()}`;
-    const attempts = token_request_attempts.get(key) ?? [];
-    const recent = attempts.filter((a) => Date.now() - a.timestamp < RESEND_COOLDOWN_MS);
-    return recent.length > 0;
+  async is_token_request_throttled(email: string, type: AuthTokenType): Promise<boolean> {
+    return this.throttle_store.is_token_request_throttled(email, type as AuthThrottleTokenType);
   }
 
   /** Record a token-sending request for cooldown enforcement. */
-  record_token_request(email: string, type: AuthTokenType): void {
-    const key = `${type}:${email.toLowerCase()}`;
-    const attempts = token_request_attempts.get(key) ?? [];
-    attempts.push({ email, timestamp: Date.now() });
-    const cutoff = Date.now() - RESEND_COOLDOWN_MS;
-    token_request_attempts.set(key, attempts.filter((a) => a.timestamp > cutoff));
+  async record_token_request(email: string, type: AuthTokenType): Promise<void> {
+    await this.throttle_store.record_token_request(email, type as AuthThrottleTokenType);
   }
 
   /** Rehash legacy password hash to Argon2id after successful verification. */
@@ -162,9 +144,9 @@ export class AuthService {
   async login(email: string, password: string): Promise<ApiResponse<AuthUser>> {
     const normalized_email = email.toLowerCase();
 
-    if (this.is_account_locked(normalized_email)) {
+    if (await this.is_account_locked(normalized_email)) {
       // Record attempt and return generic error to avoid account-state enumeration.
-      this.record_login_attempt(normalized_email, false);
+      await this.record_login_attempt(normalized_email, false);
       return { success: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' } };
     }
 
@@ -173,18 +155,18 @@ export class AuthService {
     if (!user) {
       // Perform dummy verification to reduce timing-based account enumeration.
       await this.verify_password(password, '$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI');
-      this.record_login_attempt(normalized_email, false);
+      await this.record_login_attempt(normalized_email, false);
       return { success: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' } };
     }
 
     const password_valid = await this.verify_password(password, user.password_hash);
 
     if (!password_valid) {
-      this.record_login_attempt(normalized_email, false);
+      await this.record_login_attempt(normalized_email, false);
       return { success: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' } };
     }
 
-    this.record_login_attempt(normalized_email, true);
+    await this.record_login_attempt(normalized_email, true);
     await this.rehash_password_if_needed(user.id, password, user.password_hash);
 
     return {
@@ -277,7 +259,7 @@ export class AuthService {
    */
   async create_password_reset_token(email: string): Promise<AuthTokenCreationResult | null> {
     const normalized_email = email.toLowerCase();
-    if (this.is_token_request_throttled(normalized_email, AuthTokenType.PASSWORD_RESET)) {
+    if (await this.is_token_request_throttled(normalized_email, AuthTokenType.PASSWORD_RESET)) {
       return null;
     }
 
@@ -288,7 +270,7 @@ export class AuthService {
       .limit(1);
     if (!user) return null;
 
-    this.record_token_request(normalized_email, AuthTokenType.PASSWORD_RESET);
+    await this.record_token_request(normalized_email, AuthTokenType.PASSWORD_RESET);
 
     const raw_token = generate_auth_token();
     const token_hash = hash_auth_token(raw_token);
@@ -382,7 +364,7 @@ export class AuthService {
    */
   async create_email_verification_token(email: string): Promise<AuthTokenCreationResult | null> {
     const normalized_email = email.toLowerCase();
-    if (this.is_token_request_throttled(normalized_email, AuthTokenType.EMAIL_VERIFICATION)) {
+    if (await this.is_token_request_throttled(normalized_email, AuthTokenType.EMAIL_VERIFICATION)) {
       return null;
     }
 
@@ -393,7 +375,7 @@ export class AuthService {
       .limit(1);
     if (!user || user.email_verified) return null;
 
-    this.record_token_request(normalized_email, AuthTokenType.EMAIL_VERIFICATION);
+    await this.record_token_request(normalized_email, AuthTokenType.EMAIL_VERIFICATION);
 
     const raw_token = generate_auth_token();
     const token_hash = hash_auth_token(raw_token);

@@ -1,7 +1,7 @@
 /**
  * Security middleware tests — verifies hardened headers and API-safe defaults.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 
 /** Builds an app with security registered under a specific NODE_ENV. */

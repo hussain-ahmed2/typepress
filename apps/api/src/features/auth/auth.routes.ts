@@ -25,8 +25,6 @@ import { AuthService } from './auth.service';
 import type { AuthenticatedRequest } from '../../infrastructure/middleware';
 import '../../types';
 
-const auth_service = new AuthService();
-
 /** Build an admin URL for token-based auth flows. Tokens are hex; encoding is defensive. */
 function build_admin_auth_url(path: string, token: string): string {
   const base = config.ADMIN_URL.replace(/\/+$/, '');
@@ -36,6 +34,9 @@ function build_admin_auth_url(path: string, token: string): string {
 }
 
 export async function auth_routes(app: FastifyInstance) {
+  // Use the app-decorated throttle store when available so lockout/cooldown state
+  // can be shared across instances (Redis) in production deployments.
+  const auth_service = new AuthService(app.authThrottleStore);
   /** POST /login — Authenticate user and create session. */
   app.post('/login', {
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } },

@@ -185,6 +185,15 @@ Drizzle ORM (database query)
 Response (ApiResponse format)
 ```
 
+## Database & Migrations
+
+- **Source of truth:** `packages/db/src/schema.ts` (Drizzle schema).
+- **Config:** `packages/db/drizzle.config.ts` (output: `packages/db/drizzle/`).
+- **Generate:** `pnpm db:generate` runs `drizzle-kit generate` and creates SQL migration files from schema — no live database required.
+- **Apply:** `pnpm db:migrate` runs `drizzle-kit migrate` against `DATABASE_URL` — requires a running PostgreSQL database.
+- **Push (prototyping):** `pnpm db:push` syncs schema directly — requires a live database; avoid for shared/production migration history.
+- **Studio:** `pnpm db:studio` opens Drizzle Studio — requires a live database.
+
 ## Security Layers
 
 1. **Rate Limiting** — 100 req/min global, 5/min auth
